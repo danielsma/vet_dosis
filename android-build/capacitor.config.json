@@ -1,0 +1,9 @@
+{
+  "appId": "cl.dsibma.app",
+  "appName": "dsibma",
+  "webDir": "www",
+  "backgroundColor": "#1f2a1b",
+  "android": {
+    "adjustMarginsForEdgeToEdge": "auto"
+  }
+}

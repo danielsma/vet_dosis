@@ -523,3 +523,16 @@ label.check input { width: 20px; height: 20px; accent-color: var(--danger); flex
 .logo-preview img { max-width: 86px; max-height: 86px; object-fit: contain; }
 .logo-actions { display: grid; gap: 8px; }
 .logo-actions .file-btn { margin-top: 0; }
+
+/* Respaldo */
+.backup-box {
+  margin-top: 14px; padding: 12px; border-radius: var(--radius-sm);
+  background: var(--primary-soft); display: grid; gap: 4px; font-size: .92rem;
+}
+.backup-box .row-2 { margin-top: 6px; }
+.backup-box .file-btn { margin-top: 0; }
+#backup-info { margin: 4px 0 0; font-size: .82rem; }
+
+/* App Android (APK): ocultar elementos que solo aplican a la versión web */
+.native #net-pill, .native #btn-clear-cache, .native #btn-install { display: none !important; }
+.native #btn-wipe { grid-column: 1 / -1; }

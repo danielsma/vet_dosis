@@ -67,6 +67,21 @@ Cada importación **reemplaza** el catálogo anterior. Las filas con problemas s
 - **por_unidad:** unidades (o tabletas) × precio.
 - El stock bajo (≤ 2) o en 0 se muestra como etiqueta informativa. Nunca bloquea el cálculo ni la boleta.
 
+## App Android (APK) — dsibma
+
+La misma app se empaqueta como APK con [Capacitor](https://capacitorjs.com/), con todos los archivos adentro (no necesita internet ni hosting).
+
+- **Construcción automática:** GitHub Actions (`.github/workflows/android.yml`) genera el APK firmado en cada cambio en `main` y lo publica en **Releases** como `dsibma-X.Y.Z.apk`.
+- **Versión:** se toma de `APP_VERSION` en `app.js`. Para sacar una actualización, sube ese número (p. ej. `1.2.0` → `1.2.1`). El `versionCode` se calcula solo (1.2.1 → 10201).
+- **Actualizar en el teléfono:** instalar el APK nuevo encima del anterior; conserva los datos.
+- **Firma:** secretos del repositorio `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` y `KEY_ALIAS`. Usar siempre la misma llave; sin ella no se puede actualizar sin desinstalar (y desinstalar borra los datos).
+- **Archivos:** en el APK, PDF, Excel y respaldos se entregan con la hoja *Compartir* de Android (Guardar en Archivos/Drive, WhatsApp, correo…).
+- Identificador: `cl.dsibma.app` (no cambiar).
+
+## Respaldo de datos
+
+Catálogo → Almacenamiento → **Respaldar datos** genera `dsibma_respaldo_AAAA-MM-DD_HHMM.json` con todo (catálogo, historial, boleta, ajustes y logo). **Restaurar respaldo** lo carga en otro teléfono o en el APK, reemplazando los datos actuales.
+
 ## Novedades v1.1
 
 - **Peso una sola vez:** la especie y el peso se ingresan solo en la barra del paciente (Calculadora). La boleta los muestra y enlaza para editarlos. Al finalizar o limpiar una boleta, el peso queda en blanco para el siguiente paciente.

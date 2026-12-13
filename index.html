@@ -204,6 +204,17 @@
           <button type="button" class="link-btn" id="btn-storage-refresh">Recalcular</button>
         </div>
         <div id="storage-info" class="storage-info"><p class="muted">Calculando…</p></div>
+        <div class="backup-box">
+          <div><b>Respaldo de datos</b> <span class="muted">· catálogo, historial, boleta, ajustes y logo</span></div>
+          <div class="row-2">
+            <button type="button" class="btn primary" id="btn-backup">⬇ Respaldar datos</button>
+            <label class="btn outline file-btn">
+              <span>⬆ Restaurar respaldo</span>
+              <input id="restore-input" type="file">
+            </label>
+          </div>
+          <p class="muted" id="backup-info"></p>
+        </div>
         <div class="row-2">
           <button type="button" class="btn outline" id="btn-clear-cache">Borrar caché offline</button>
           <button type="button" class="btn danger-outline" id="btn-wipe">Eliminar base de datos…</button>

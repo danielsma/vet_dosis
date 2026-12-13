@@ -10,7 +10,8 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
+const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
    1. UTILIDADES
@@ -682,6 +683,7 @@ if (typeof document !== 'undefined') {
     const dark = t === 'dark' || (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
     const meta = $('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', dark ? '#10150e' : '#1f2a1b');
+    paintStatusBar();
   }
 
   /* ---------------- Navegación ---------------- */
@@ -1583,8 +1585,8 @@ if (typeof document !== 'undefined') {
       const d = new Date(rec.fecha);
       const stamp = `${localDay(rec.fecha)}_${pad2(d.getHours())}${pad2(d.getMinutes())}`;
       const name = `${rec.numero != null ? 'boleta' : 'cotizacion'}_${stamp}${pac ? '_' + pac : ''}.pdf`;
-      VetDocs.download(blob, name);
-      toast(`⬇ ${name}`);
+      const how = await VetDocs.save(blob, name, 'Comprobante PDF');
+      if (how === 'downloaded') toast(`⬇ ${name}`);
     } catch (e) {
       console.error(e);
       toast('No se pudo generar el PDF', 3000);
@@ -1592,7 +1594,7 @@ if (typeof document !== 'undefined') {
   }
 
   /* ================= EXCEL ================= */
-  function exportXlsx(records) {
+  async function exportXlsx(records) {
     const recs = records || state.history;
     const boletas = {
       name: 'Boletas',
@@ -1639,9 +1641,76 @@ if (typeof document !== 'undefined') {
           it.stock != null ? effStock(it) : null])
     };
     const blob = VetDocs.xlsx([boletas, detalle, stock]);
-    const name = `vetdosis_historial_${localDay(new Date().toISOString())}.xlsx`;
-    VetDocs.download(blob, name);
-    toast(`⬇ ${name} · ${recs.length} ${plural(recs.length, 'boleta', 'boletas')}`, 3000);
+    const name = `dsibma_historial_${localDay(new Date().toISOString())}.xlsx`;
+    try {
+      const how = await VetDocs.save(blob, name, 'Historial Excel');
+      if (how === 'downloaded') toast(`⬇ ${name} · ${recs.length} ${plural(recs.length, 'boleta', 'boletas')}`, 3000);
+    } catch (e) {
+      console.error(e); toast('No se pudo exportar el Excel', 3000);
+    }
+  }
+
+  /* ================= RESPALDO / RESTAURACIÓN ================= */
+  const BACKUP_KEYS = ['catalog', 'meta', 'draft', 'settings', 'history', 'logo'];
+
+  async function backupData() {
+    const now = new Date();
+    const payload = {
+      app: 'vetdosis', formato: 1, version: APP_VERSION, fecha: now.toISOString(),
+      data: {
+        catalog: state.catalog, meta: state.meta, draft: state.boleta,
+        settings: { ...state.settings, lastBackup: now.toISOString() }, history: state.history, logo: state.logo
+      }
+    };
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const name = `dsibma_respaldo_${localDay(now.toISOString())}_${pad2(now.getHours())}${pad2(now.getMinutes())}.json`;
+    try {
+      const how = await VetDocs.save(blob, name, 'Respaldo de datos');
+      if (how === 'cancelled') return;
+      state.settings.lastBackup = now.toISOString();
+      saveDraft(true);
+      renderBackupInfo();
+      if (how === 'downloaded') toast(`⬇ ${name}`, 3000);
+    } catch (e) {
+      console.error(e); toast('No se pudo crear el respaldo', 3000);
+    }
+  }
+
+  function renderBackupInfo() {
+    const el = $('#backup-info');
+    if (!el) return;
+    const lb = state.settings.lastBackup;
+    el.textContent = lb ? `Último respaldo: ${fmtDateTime(lb)}` : 'Aún no has hecho un respaldo en este teléfono.';
+  }
+
+  async function restoreData(file) {
+    if (!file) return;
+    let payload;
+    try {
+      payload = JSON.parse(await file.text());
+    } catch (e) {
+      toast('El archivo no es un respaldo válido', 3500); return;
+    } finally { $('#restore-input').value = ''; }
+    if (!payload || payload.app !== 'vetdosis' || !payload.data || typeof payload.data !== 'object') {
+      toast('El archivo no es un respaldo de esta app', 3500); return;
+    }
+    const d = payload.data;
+    const nCat = Array.isArray(d.catalog) ? d.catalog.length : 0;
+    const nHist = Array.isArray(d.history) ? d.history.length : 0;
+    const ok = await confirmDialog('¿Restaurar este respaldo?',
+      `Respaldo del ${fmtDateTime(payload.fecha)}: ${nCat} ítems de catálogo y ${nHist} ${plural(nHist, 'boleta', 'boletas')}${d.logo ? ', con logo' : ''}. Se REEMPLAZARÁN todos los datos actuales de este teléfono.`,
+      'Sí, restaurar');
+    if (!ok) return;
+    try {
+      clearTimeout(saveTimer);
+      for (const k of BACKUP_KEYS) {
+        if (d[k] != null) await Store.set(k, d[k]); else await Store.del(k);
+      }
+      toast('Respaldo restaurado ✔ Recargando…', 2000);
+      setTimeout(() => location.reload(), 900);
+    } catch (e) {
+      console.error(e); toast('No se pudo restaurar el respaldo', 3500);
+    }
   }
 
   /* ================= ALMACENAMIENTO ================= */
@@ -1786,6 +1855,7 @@ if (typeof document !== 'undefined') {
     renderLogo();
     renderAppInfo();
     renderStorage();
+    renderBackupInfo();
   }
 
   function renderClinic() {
@@ -1810,10 +1880,10 @@ if (typeof document !== 'undefined') {
     const standalone = window.matchMedia && matchMedia('(display-mode: standalone)').matches;
     $('#app-info').innerHTML = `
       <li><span>Versión app</span><span>${APP_VERSION}</span></li>
-      <li><span>Caché offline</span><span>${esc(swVersion)}</span></li>
+      ${IS_NATIVE ? '' : `<li><span>Caché offline</span><span>${esc(swVersion)}</span></li>`}
       <li><span>Almacenamiento</span><span>${esc(Store.mode())}</span></li>
-      <li><span>Modo</span><span>${standalone ? 'Instalada (pantalla de inicio)' : 'Navegador'}</span></li>
-      <li><span>Conexión</span><span>${navigator.onLine ? 'En línea' : 'Sin conexión (funciona igual)'}</span></li>`;
+      <li><span>Modo</span><span>${IS_NATIVE ? 'App Android (APK)' : standalone ? 'Instalada (pantalla de inicio)' : 'Navegador'}</span></li>
+      ${IS_NATIVE ? '' : `<li><span>Conexión</span><span>${navigator.onLine ? 'En línea' : 'Sin conexión (funciona igual)'}</span></li>`}`;
   }
 
   async function handleCsvFile(file) {
@@ -2143,6 +2213,10 @@ if (typeof document !== 'undefined') {
       toast('Logo quitado');
     });
 
+    // Respaldo
+    $('#btn-backup').addEventListener('click', backupData);
+    $('#restore-input').addEventListener('change', (e) => restoreData(e.target.files && e.target.files[0]));
+
     // Almacenamiento
     $('#btn-storage-refresh').addEventListener('click', renderStorage);
     $('#btn-clear-cache').addEventListener('click', clearOfflineCache);
@@ -2187,7 +2261,36 @@ if (typeof document !== 'undefined') {
      6. PWA: Service Worker + instalación
      ===================================================================== */
   let deferredPrompt = null;
+
+  /** App Android: botón Atrás, barra de estado y elementos solo-web ocultos. */
+  function setupNative() {
+    document.documentElement.classList.add('native');
+    $('#btn-install').classList.add('hidden');
+    const App = VetDocs.plugin('App');
+    if (App && App.addListener) {
+      App.addListener('backButton', () => {
+        const open = document.querySelector('dialog[open]');
+        if (open) { open.close('cancel'); return; }
+        if (state.view !== 'calc') { showView('calc'); return; }
+        if (App.minimizeApp) App.minimizeApp().catch(() => App.exitApp()); else App.exitApp();
+      });
+    }
+    paintStatusBar();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+
+  function paintStatusBar() {
+    if (!IS_NATIVE) return;
+    const SB = VetDocs.plugin('StatusBar');
+    if (!SB) return;
+    const dark = document.documentElement.getAttribute('data-theme') === 'dark'
+      || (document.documentElement.getAttribute('data-theme') !== 'light' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+    SB.setStyle({ style: 'DARK' }).catch(() => {});                       // íconos claros
+    SB.setBackgroundColor({ color: dark ? '#0e130c' : '#1f2a1b' }).catch(() => {});
+  }
+
   function setupPWA() {
+    if (IS_NATIVE) { setupNative(); return; }
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       deferredPrompt = e;
