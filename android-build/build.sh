@@ -25,7 +25,7 @@ if ! grep -q "CACHE_VERSION = 'vetdosis-v$VERSION'" "$ROOT/sw.js"; then
 fi
 
 # 2. Archivos web (sin service worker: dentro del APK no se usa)
-cp "$ROOT"/index.html "$ROOT"/app.js "$ROOT"/docs.js "$ROOT"/styles.css "$ROOT"/manifest.json "$WORK/www/"
+cp "$ROOT"/index.html "$ROOT"/app.js "$ROOT"/docs.js "$ROOT"/styles.css "$ROOT"/manifest.json "$ROOT"/servicios.csv "$WORK/www/"
 cp -r "$ROOT/icons" "$WORK/www/icons"
 
 # 3. Proyecto Capacitor
@@ -48,7 +48,7 @@ cd android
 chmod +x gradlew
 # Reintentos: el servidor de descargas (Maven) a veces responde "429 Too Many Requests"
 for intento in 1 2 3; do
-  if ./gradlew --no-daemon assembleRelease; then break; fi
+  if ./gradlew --no-daemon --init-script "$BUILD/mirror.init.gradle" assembleRelease; then break; fi
   if [ "$intento" = 3 ]; then echo "::error::La compilación falló 3 veces."; exit 1; fi
   echo "Reintentando en 60 s (intento $intento)…"; sleep 60
 done

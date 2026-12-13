@@ -1,18 +1,8 @@
 name: APK Android (Dosis PiaVet)
 
+# Aprobar cambios en main actualiza solo la versión web (para probar en el navegador).
+# El APK se publica manualmente: Actions → "APK Android (Dosis PiaVet)" → Run workflow.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'index.html'
-      - 'app.js'
-      - 'docs.js'
-      - 'styles.css'
-      - 'manifest.json'
-      - 'sw.js'
-      - 'icons/**'
-      - 'android-build/**'
-      - '.github/workflows/android.yml'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -55,7 +45,7 @@ jobs:
           retention-days: 30
 
       - name: Publicar en "Releases"
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -71,12 +71,22 @@ Cada importación **reemplaza** el catálogo anterior. Las filas con problemas s
 
 La misma app se empaqueta como APK con [Capacitor](https://capacitorjs.com/), con todos los archivos adentro (no necesita internet ni hosting).
 
-- **Construcción automática:** GitHub Actions (`.github/workflows/android.yml`) genera el APK firmado en cada cambio en `main` y lo publica en **Releases** como `Dosis-PiaVet-X.Y.Z.apk`.
+- **Flujo de actualización:** aprobar un cambio en `main` publica solo la **versión web** (GitHub Pages) para probarla en el navegador. El **APK** se publica a mano cuando la prueba está OK: Actions → *APK Android (Dosis PiaVet)* → *Run workflow*. Queda en **Releases** como `Dosis-PiaVet-X.Y.Z.apk`. Cada pull request compila el APK como verificación.
 - **Versión:** se toma de `APP_VERSION` en `app.js`. Para sacar una actualización, sube ese número (p. ej. `1.2.0` → `1.2.1`). El `versionCode` se calcula solo (1.2.1 → 10201).
 - **Actualizar en el teléfono:** instalar el APK nuevo encima del anterior; conserva los datos.
 - **Firma:** secretos del repositorio `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` y `KEY_ALIAS`. Usar siempre la misma llave; sin ella no se puede actualizar sin desinstalar (y desinstalar borra los datos).
 - **Archivos:** en el APK, PDF, Excel y respaldos se entregan con la hoja *Compartir* de Android (Guardar en Archivos/Drive, WhatsApp, correo…).
 - Nombre visible: **Dosis PiaVet** · Autor: **dsibma** · Identificador interno: `cl.dsibma.app` (no cambiar: si cambia, Android la trata como otra app y no se actualiza encima).
+
+## Servicios (servicios.csv)
+
+El **único** catálogo de servicios es `servicios.csv` (incluido en la app). Los servicios que vengan en el CSV de productos se ignoran. Columnas: `codigo, orden, categoria, nombre, descripcion_incluye, se_cobra_aparte, precio_con_iva, costo_directo_neto, incluye_traslado, tipo_cobro, aplica_descuento_combo, precio_desde, a_cotizar, recibe_recargo_horario, activo, notas_internas`.
+
+- Se buscan y cobran por **código** (B1, P3, S2…). `costo_directo_neto` y `notas_internas` nunca se muestran ni salen en PDF/resumen.
+- `activo = false` → no se ofrece. `precio_desde` → "Desde $X" (valor editable en la boleta). Sin precio + `a_cotizar` → "A cotizar".
+- Reglas: un solo servicio base por visita (B1/B2/B3; agregar otro lo reemplaza, p. ej. B3 → B1). B4C/B4P para la 2ª mascota. X1S/X1M/X1G/X3 ya incluyen la visita (quitan la base). Sedación según peso: <10 kg S1, 10–25 kg S2, >25 kg S3.
+- Insumos básicos (jeringas, agujas, algodón, gasas, guantes, tórulas) se agregan sin cobro (descuentan stock).
+- En Catálogo → Servicios se puede reemplazar el catálogo con otro servicios.csv en el teléfono, o volver al incluido.
 
 ## Respaldo de datos
 
