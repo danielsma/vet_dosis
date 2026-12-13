@@ -378,6 +378,53 @@ const VetDocs = (() => {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
+  /* ------------------------------------------------------------------
+     App Android (Capacitor): detección y acceso a plugins nativos
+     ------------------------------------------------------------------ */
+  function cap() { return (typeof window !== 'undefined' && window.Capacitor) || null; }
+  function isNative() {
+    const c = cap();
+    if (!c) return false;
+    if (typeof c.isNativePlatform === 'function') return c.isNativePlatform();
+    return typeof c.getPlatform === 'function' && c.getPlatform() !== 'web';
+  }
+  function plugin(name) {
+    const c = cap();
+    if (!c) return null;
+    if (c.Plugins && c.Plugins[name]) return c.Plugins[name];
+    return typeof c.registerPlugin === 'function' ? c.registerPlugin(name) : null;
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1] || '');
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(blob);
+    });
+  }
+
+  /**
+   * Entrega un archivo al usuario.
+   *  · Navegador: descarga directa.
+   *  · App Android: lo guarda en la caché de la app y abre "Compartir"
+   *    (Guardar en Archivos/Drive, WhatsApp, correo…).
+   * Devuelve 'downloaded' | 'shared' | 'cancelled'.
+   */
+  async function save(blob, filename, title) {
+    if (!isNative()) { download(blob, filename); return 'downloaded'; }
+    const FS = plugin('Filesystem'), SH = plugin('Share');
+    const data = await blobToBase64(blob);
+    const res = await FS.writeFile({ path: filename, data, directory: 'CACHE', recursive: true });
+    try {
+      await SH.share({ title: title || filename, dialogTitle: title || 'Guardar o enviar', files: [res.uri] });
+      return 'shared';
+    } catch (e) {
+      if (/cancel/i.test(String((e && e.message) || e))) return 'cancelled';
+      throw e;
+    }
+  }
+
   async function share(blob, filename, title) {
     try {
       const file = new File([blob], filename, { type: blob.type });
@@ -389,7 +436,7 @@ const VetDocs = (() => {
     return false;
   }
 
-  return { xlsx, pdf, download, share, crc32, zip };
+  return { xlsx, pdf, download, save, share, crc32, zip, isNative, plugin };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = VetDocs;
