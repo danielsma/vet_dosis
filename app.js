@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
@@ -487,6 +487,22 @@ function buildServices(text) {
   return { items, warnings };
 }
 
+/** Lista de servicios → texto servicios.csv (mismas 16 columnas, separado por comas). */
+function servicesToCSV(items) {
+  const q = (v) => {
+    const t = v == null ? '' : String(v);
+    return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const b = (v) => (v ? 'true' : 'false');
+  const rows = [SERVICE_COLUMNS.join(',')];
+  items.forEach((s) => rows.push([
+    s.codigo, s.orden, s.categoria, s.nombre, s.incluye, s.aparte,
+    s.precio == null ? '' : s.precio, s.costo == null ? '' : s.costo, b(s.incluyeTraslado), s.tipo,
+    b(s.comboDesc), b(s.desde), b(s.aCotizar), b(s.recargoHorario), b(s.activo), s.notas
+  ].map(q).join(',')));
+  return rows.join('\n') + '\n';
+}
+
 /** "Desde $55.000", "A cotizar" o "$30.000". */
 function servicePriceLabel(s) {
   if (!s) return '';
@@ -591,7 +607,7 @@ if (typeof module !== 'undefined' && module.exports) {
     round, snap, clp, parseNum, parsePrice, parseCSV, decodeBytes, buildCatalog, getRange, stepFor,
     roundAdmin, stepAdmin, computeExact, appliedFromRounded, computeBilling, cobroText, lineSubtotal,
     fmtFixed, fmtSmart, priceLabel, nameHints, discountAmount, buildServices, servicePriceLabel,
-    sedationCodeForWeight, isBasicSupply, discountLabel, lineStockUse, fmtBytes
+    sedationCodeForWeight, isBasicSupply, servicesToCSV, discountLabel, lineStockUse, fmtBytes
   };
 }
 
@@ -1298,7 +1314,7 @@ if (typeof document !== 'undefined') {
 
   async function resetServicesToBundled() {
     const ok = await confirmDialog('¿Usar los servicios incluidos?',
-      'Se descartará el servicios.csv importado en este teléfono y se usará el catálogo de servicios que trae la app.', 'Sí, usar incluidos', 'Cancelar', false);
+      'Se descartarán los cambios e importaciones de servicios hechos en este teléfono y se usará el catálogo que trae la app. Si quieres conservarlos, primero usa "Exportar servicios.csv".', 'Sí, usar incluidos', 'Cancelar', false);
     if (!ok) return;
     await Store.del('services');
     await loadServices();
@@ -1316,12 +1332,167 @@ if (typeof document !== 'undefined') {
     } else {
       el.innerHTML = `
         <div><b>${tot}</b> servicios · <b>${act}</b> activos${tot - act ? ` · ${tot - act} inactivos` : ''}</div>
-        <div class="muted">${m.fuente === 'importado'
-          ? `Importado: ${esc(m.archivo || 'servicios.csv')}${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`
-          : 'Catálogo incluido en la app (servicios.csv)'}</div>
+        <div class="muted">${m.fuente === 'editado'
+          ? `Configurado en este teléfono${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`
+          : m.fuente === 'importado'
+            ? `Importado: ${esc(m.archivo || 'servicios.csv')}${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`
+            : 'Catálogo incluido en la app (servicios.csv)'}</div>
         ${(m.warnings || []).length ? `<details class="warn-box"><summary>⚠ ${m.warnings.length} observaciones</summary><ul>${m.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}`;
     }
-    $('#btn-svc-reset').classList.toggle('hidden', m.fuente !== 'importado');
+    $('#btn-svc-reset').classList.toggle('hidden', !servicesLocal());
+  }
+
+  /* --- Configurar servicios (menú de administración) --- */
+  const TIPO_LABEL = {
+    base: 'Visita base (B1/B2/B3) · 1 por visita',
+    base_mascota_adicional: 'Mascota adicional (mismo domicilio)',
+    especial_con_visita: 'Especial con visita incluida',
+    especial: 'Especial',
+    adicional: 'Adicional (se suma a una visita)',
+    sedacion: 'Sedación (según peso)',
+    remoto: 'Remoto (sin visita)'
+  };
+  const IVA = 0.19;
+  const admin = { filter: 'todos', editing: null };
+
+  function servicesLocal() { return !!(state.servMeta && state.servMeta.fuente !== 'incluido' && state.servMeta.fuente !== 'error'); }
+
+  async function persistServices(msg) {
+    state.services.sort((a, b) => a.orden - b.orden || a.codigo.localeCompare(b.codigo));
+    const meta = { ...(state.servMeta || {}), fuente: 'editado', fecha: new Date().toISOString(), total: state.services.length, warnings: [] };
+    state.servMeta = meta;
+    await Store.set('services', { items: state.services, meta });
+    renderAdminList(); renderServicesCard(); renderCatalogView();
+    if (msg) toast(msg, 2500);
+  }
+
+  function openServicesAdmin() {
+    $('#adm-search').value = '';
+    admin.filter = 'todos';
+    renderAdminList();
+    $('#dlg-svc-admin').showModal();
+  }
+
+  function renderAdminList() {
+    $$('#adm-filter .chip').forEach((c) => c.classList.toggle('active', c.dataset.f === admin.filter));
+    const q = norm($('#adm-search').value);
+    const list = state.services.filter((s) =>
+      (admin.filter === 'todos' || (admin.filter === 'activos' ? s.activo : !s.activo))
+      && (!q || norm(`${s.codigo} ${s.nombre} ${s.categoria}`).includes(q)));
+    const act = activeServices().length;
+    $('#adm-count').textContent = `${state.services.length} servicios · ${act} activos`;
+    let cat = null;
+    $('#adm-list').innerHTML = list.length ? list.map((s) => {
+      const head = s.categoria !== cat ? `<li class="svc-cat">${esc(s.categoria)}</li>` : '';
+      cat = s.categoria;
+      return `${head}
+        <li class="adm-row${s.activo ? '' : ' adm-off'}" data-code="${esc(s.codigo)}">
+          <button type="button" class="adm-main" data-adm="edit">
+            <span class="name"><span class="svc-code">${esc(s.codigo)}</span>${esc(s.nombre)}</span>
+            <span class="meta"><span class="price">${esc(servicePriceLabel(s))}</span><span>${esc(TIPO_LABEL[s.tipo] || s.tipo)}</span>${s.activo ? '' : '<span class="tag tag-warn">Inactivo</span>'}</span>
+          </button>
+          <label class="switch" title="${s.activo ? 'Activo' : 'Inactivo'}">
+            <input type="checkbox" data-adm="toggle" ${s.activo ? 'checked' : ''} aria-label="Activo ${esc(s.codigo)}">
+            <span></span>
+          </label>
+        </li>`;
+    }).join('') : '<li class="muted" style="padding:14px 4px">Ningún servicio coincide.</li>';
+  }
+
+  function openServiceEditor(code) {
+    const s = code ? serviceByCode(code) : null;
+    admin.editing = s ? s.codigo : null;
+    const f = $('#svc-form');
+    f.reset();
+    $('#svc-edit-title').textContent = s ? `Editar ${s.codigo}` : 'Nuevo servicio';
+    $('#svc-delete').classList.toggle('hidden', !s);
+    const maxOrden = state.services.reduce((m, x) => Math.max(m, x.orden || 0), 0);
+    const v = s || { codigo: '', orden: maxOrden + 10, categoria: '', nombre: '', incluye: '', aparte: '', precio: null, costo: null,
+      incluyeTraslado: false, tipo: 'adicional', comboDesc: false, desde: false, aCotizar: false, recargoHorario: false, activo: true, notas: '' };
+    f.codigo.value = v.codigo; f.orden.value = v.orden; f.categoria.value = v.categoria; f.nombre.value = v.nombre;
+    f.incluye.value = v.incluye || ''; f.aparte.value = v.aparte || '';
+    f.precio.value = v.precio == null ? '' : v.precio; f.costo.value = v.costo == null ? '' : v.costo;
+    f.tipo.value = v.tipo; f.notas.value = v.notas || '';
+    f.incluyeTraslado.checked = !!v.incluyeTraslado; f.comboDesc.checked = !!v.comboDesc; f.desde.checked = !!v.desde;
+    f.aCotizar.checked = !!v.aCotizar && v.precio == null ? true : !!v.aCotizar; f.recargoHorario.checked = !!v.recargoHorario; f.activo.checked = v.activo !== false;
+    $('#svc-cat-list').innerHTML = [...new Set(state.services.map((x) => x.categoria))].map((c) => `<option value="${esc(c)}">`).join('');
+    updateMargin();
+    $('#dlg-svc-edit').showModal();
+  }
+
+  function updateMargin() {
+    const f = $('#svc-form');
+    const precio = parsePrice(f.precio.value);
+    const costo = parsePrice(f.costo.value);
+    const el = $('#svc-margin');
+    if (!(precio > 0)) { el.textContent = f.aCotizar.checked ? 'Servicio a cotizar: sin precio fijo.' : ''; return; }
+    const neto = Math.round(precio / (1 + IVA));
+    if (costo == null) { el.textContent = `Precio neto (sin IVA): ${clp(neto)}`; return; }
+    const margen = neto - costo;
+    el.textContent = `Neto sin IVA ${clp(neto)} · margen ${clp(margen)} (${neto ? Math.round((margen / neto) * 100) : 0}%)`;
+  }
+
+  async function saveServiceForm() {
+    const f = $('#svc-form');
+    const codigo = f.codigo.value.trim().toUpperCase().replace(/\s+/g, '');
+    const nombre = f.nombre.value.trim();
+    const precioTxt = f.precio.value.trim();
+    const precio = precioTxt === '' ? null : parsePrice(precioTxt);
+    const aCotizar = f.aCotizar.checked;
+    if (!codigo) { toast('El código es obligatorio'); f.codigo.focus(); return; }
+    if (!/^[A-Z0-9_-]+$/.test(codigo)) { toast('El código solo puede tener letras, números, - y _'); f.codigo.focus(); return; }
+    if (!nombre) { toast('El nombre es obligatorio'); f.nombre.focus(); return; }
+    if (precioTxt !== '' && (precio == null || precio < 0)) { toast('Precio no válido'); f.precio.focus(); return; }
+    if (precio == null && !aCotizar) { toast('Ingresa un precio o marca "A cotizar"'); f.precio.focus(); return; }
+    const dup = state.services.find((x) => x.codigo === codigo);
+    if (dup && codigo !== admin.editing) { toast(`Ya existe un servicio con el código ${codigo}`, 3000); f.codigo.focus(); return; }
+    const costoTxt = f.costo.value.trim();
+    const item = {
+      codigo,
+      orden: parseNum(f.orden.value) != null ? parseNum(f.orden.value) : 9999,
+      categoria: f.categoria.value.trim() || 'Otros',
+      nombre,
+      incluye: f.incluye.value.trim(),
+      aparte: f.aparte.value.trim(),
+      precio,
+      costo: costoTxt === '' ? null : parsePrice(costoTxt),
+      incluyeTraslado: f.incluyeTraslado.checked,
+      tipo: f.tipo.value,
+      comboDesc: f.comboDesc.checked,
+      desde: f.desde.checked && precio != null,
+      aCotizar: aCotizar || precio == null,
+      recargoHorario: f.recargoHorario.checked,
+      activo: f.activo.checked,
+      notas: f.notas.value.trim()
+    };
+    if (admin.editing) {
+      const i = state.services.findIndex((x) => x.codigo === admin.editing);
+      if (i >= 0) state.services[i] = item; else state.services.push(item);
+    } else state.services.push(item);
+    $('#dlg-svc-edit').close();
+    await persistServices(`${admin.editing ? 'Guardado' : 'Creado'}: ${codigo} · ${nombre}`);
+  }
+
+  async function deleteServiceFromForm() {
+    const code = admin.editing;
+    const s = serviceByCode(code);
+    if (!s) return;
+    const ok = await confirmDialog(`¿Eliminar ${s.codigo}?`,
+      `"${s.nombre}" se quitará del catálogo de servicios. Las boletas ya guardadas no cambian. Si solo quieres dejar de ofrecerlo, mejor desactívalo.`, 'Sí, eliminar');
+    if (!ok) return;
+    state.services = state.services.filter((x) => x.codigo !== code);
+    $('#dlg-svc-edit').close();
+    await persistServices(`Eliminado: ${code}`);
+  }
+
+  async function exportServicesCSV() {
+    const blob = new Blob(['﻿' + servicesToCSV(state.services)], { type: 'text/csv;charset=utf-8' });
+    const d = new Date();
+    const name = `servicios_${localDay(d.toISOString())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
+    try {
+      const how = await VetDocs.save(blob, name, 'Servicios (CSV)');
+      if (how === 'downloaded') toast(`⬇ ${name}`, 3000);
+    } catch (e) { console.error(e); toast('No se pudo exportar', 3000); }
   }
 
   /* --- Diálogo "Agregar servicio" --- */
@@ -1929,7 +2100,7 @@ if (typeof document !== 'undefined') {
       data: {
         catalog: state.catalog, meta: state.meta, draft: state.boleta,
         settings: { ...state.settings, lastBackup: now.toISOString() }, history: state.history, logo: state.logo,
-        services: state.servMeta && state.servMeta.fuente === 'importado' ? { items: state.services, meta: state.servMeta } : null
+        services: servicesLocal() ? { items: state.services, meta: state.servMeta } : null
       }
     };
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
@@ -2012,8 +2183,8 @@ if (typeof document !== 'undefined') {
         ['Catálogo', jsonBytes(state.catalog) + jsonBytes(state.meta), `${state.catalog.length} ítems`],
         ['Historial de boletas', jsonBytes(state.history), `${state.history.length} ${plural(state.history.length, 'boleta', 'boletas')}`],
         ['Boleta en curso', jsonBytes(state.boleta), `${state.boleta.lines.length} ítems`],
-        ['Servicios', state.servMeta && state.servMeta.fuente === 'importado' ? jsonBytes(state.services) : 0,
-          `${state.services.length} · ${state.servMeta && state.servMeta.fuente === 'importado' ? 'importados' : 'incluidos en la app'}`],
+        ['Servicios', servicesLocal() ? jsonBytes(state.services) : 0,
+          `${state.services.length} · ${servicesLocal() ? 'configurados en el teléfono' : 'incluidos en la app'}`],
         ['Ajustes', jsonBytes(state.settings), ''],
         ['Logo', state.logo ? jsonBytes(state.logo) : 0, state.logo ? `${state.logo.width}×${state.logo.height} px` : 'sin logo']
       ];
@@ -2423,6 +2594,26 @@ if (typeof document !== 'undefined') {
     // Catálogo de servicios
     $('#svc-input').addEventListener('change', (e) => importServicesFile(e.target.files && e.target.files[0]));
     $('#btn-svc-reset').addEventListener('click', resetServicesToBundled);
+    $('#btn-svc-admin').addEventListener('click', openServicesAdmin);
+    $('#btn-svc-export').addEventListener('click', exportServicesCSV);
+    $('#adm-search').addEventListener('input', renderAdminList);
+    $$('#adm-filter .chip').forEach((c) => c.addEventListener('click', () => { admin.filter = c.dataset.f; renderAdminList(); }));
+    $('#adm-new').addEventListener('click', () => openServiceEditor(null));
+    $('#adm-list').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-adm="edit"]');
+      if (b) openServiceEditor(b.closest('[data-code]').dataset.code);
+    });
+    $('#adm-list').addEventListener('change', async (e) => {
+      const t = e.target.closest('[data-adm="toggle"]');
+      if (!t) return;
+      const s = serviceByCode(t.closest('[data-code]').dataset.code);
+      if (!s) return;
+      s.activo = t.checked;
+      await persistServices(`${s.codigo} ${s.activo ? 'activado' : 'desactivado'}`);
+    });
+    $('#svc-form').addEventListener('submit', (e) => { e.preventDefault(); saveServiceForm(); });
+    $('#svc-form').addEventListener('input', updateMargin);
+    $('#svc-delete').addEventListener('click', deleteServiceFromForm);
 
     $('#btn-add-manual').addEventListener('click', () => {
       $('#manual-form').reset(); $('#manual-qty').value = '1';

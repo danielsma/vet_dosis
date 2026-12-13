@@ -86,7 +86,8 @@ El **único** catálogo de servicios es `servicios.csv` (incluido en la app). Lo
 - `activo = false` → no se ofrece. `precio_desde` → "Desde $X" (valor editable en la boleta). Sin precio + `a_cotizar` → "A cotizar".
 - Reglas: un solo servicio base por visita (B1/B2/B3; agregar otro lo reemplaza, p. ej. B3 → B1). B4C/B4P para la 2ª mascota. X1S/X1M/X1G/X3 ya incluyen la visita (quitan la base). Sedación según peso: <10 kg S1, 10–25 kg S2, >25 kg S3.
 - Insumos básicos (jeringas, agujas, algodón, gasas, guantes, tórulas) se agregan sin cobro (descuentan stock).
-- En Catálogo → Servicios se puede reemplazar el catálogo con otro servicios.csv en el teléfono, o volver al incluido.
+- **Catálogo → Servicios → ⚙ Configurar servicios:** ver todos (activos e inactivos), editar cualquier campo, crear, activar/desactivar con un interruptor y eliminar. Muestra el margen (precio neto sin IVA − costo). Los cambios quedan en el teléfono (y en el respaldo).
+- **Exportar / Importar servicios.csv** (mismo formato de 16 columnas) y **Volver a los servicios incluidos en la app**.
 
 ## Respaldo de datos
 
