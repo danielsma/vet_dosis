@@ -4,7 +4,7 @@
    CACHE_VERSION para que los teléfonos descarguen la nueva versión.
    ===================================================================== */
 // IMPORTANTE: debe coincidir con APP_VERSION de app.js (el APK lo verifica al construir).
-const CACHE_VERSION = 'vetdosis-v1.3.0';
+const CACHE_VERSION = 'vetdosis-v1.4.0';
 
 const ASSETS = [
   './',
@@ -13,7 +13,6 @@ const ASSETS = [
   './app.js',
   './docs.js',
   './manifest.json',
-  './servicios.csv',
   './icons/icon.svg',
   './icons/icon-maskable.svg',
   './icons/icon-192.png',

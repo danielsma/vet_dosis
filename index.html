@@ -181,13 +181,15 @@
       <div class="card">
         <h2>Servicios</h2>
         <div id="svc-info" class="sync-info"></div>
+        <button type="button" class="btn primary big" id="btn-svc-admin" style="margin-top:12px">⚙ Configurar servicios</button>
         <div class="row-2">
+          <button type="button" class="btn outline" id="btn-svc-export">⬇ Exportar servicios.csv</button>
           <label class="btn outline file-btn">
-            <span>⬆ Reemplazar con servicios.csv</span>
+            <span>⬆ Importar servicios.csv</span>
             <input id="svc-input" type="file" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
           </label>
-          <button type="button" class="btn outline hidden" id="btn-svc-reset">Usar servicios incluidos</button>
         </div>
+        <button type="button" class="btn danger-outline hidden" id="btn-svc-reset" style="margin-top:10px">Quitar catálogo de servicios</button>
       </div>
 
       <div class="card">
@@ -298,6 +300,77 @@
       <input id="service-search" type="search" placeholder="Buscar por código o nombre (ej. B1, sutura)…" autocomplete="off">
     </div>
     <ul id="service-list" class="result-list dlg-list"></ul>
+  </dialog>
+
+  <dialog id="dlg-svc-admin" class="dlg dlg-wide">
+    <div class="dlg-head">
+      <div>
+        <h3>Configurar servicios</h3>
+        <small id="adm-count" class="muted"></small>
+      </div>
+      <button type="button" class="icon-btn" data-close aria-label="Cerrar">✕</button>
+    </div>
+    <button type="button" class="btn primary" id="adm-new">＋ Nuevo servicio</button>
+    <div class="search-box" style="margin-top:10px">
+      <input id="adm-search" type="search" placeholder="Buscar por código o nombre…" autocomplete="off">
+    </div>
+    <div class="chips" id="adm-filter">
+      <button type="button" class="chip active" data-f="todos">Todos</button>
+      <button type="button" class="chip" data-f="activos">Activos</button>
+      <button type="button" class="chip" data-f="inactivos">Inactivos</button>
+    </div>
+    <p class="muted adm-help">Toca un servicio para editarlo. El interruptor lo activa o desactiva.</p>
+    <ul id="adm-list" class="result-list dlg-list adm-list"></ul>
+  </dialog>
+
+  <dialog id="dlg-svc-edit" class="dlg dlg-wide">
+    <form id="svc-form" method="dialog" novalidate>
+      <div class="dlg-head">
+        <h3 id="svc-edit-title">Editar servicio</h3>
+        <button type="button" class="icon-btn" data-close aria-label="Cerrar">✕</button>
+      </div>
+      <div class="svc-form-body">
+        <div class="form-grid">
+          <label>Código<input name="codigo" type="text" autocomplete="off" autocapitalize="characters" placeholder="Ej. P5"></label>
+          <label>Orden en la lista<input name="orden" type="text" inputmode="numeric" autocomplete="off"></label>
+          <label class="full">Nombre (lo ve el tutor)<input name="nombre" type="text" autocomplete="off"></label>
+          <label class="full">Categoría<input name="categoria" type="text" list="svc-cat-list" autocomplete="off" placeholder="Ej. Procedimiento"></label>
+          <datalist id="svc-cat-list"></datalist>
+          <label class="full">Qué incluye (lo ve el tutor)<textarea name="incluye" rows="3"></textarea></label>
+          <label class="full">Se cobra aparte (lo ve el tutor)<textarea name="aparte" rows="2"></textarea></label>
+          <label>Precio con IVA (CLP)<input name="precio" type="text" inputmode="numeric" autocomplete="off" placeholder="Vacío = a cotizar"></label>
+          <label>Tipo de cobro
+            <select name="tipo">
+              <option value="base">Visita base (B1/B2/B3) · 1 por visita</option>
+              <option value="base_mascota_adicional">Mascota adicional (mismo domicilio)</option>
+              <option value="especial_con_visita">Especial con visita incluida</option>
+              <option value="especial">Especial</option>
+              <option value="adicional">Adicional (se suma a una visita)</option>
+              <option value="sedacion">Sedación (según peso)</option>
+              <option value="remoto">Remoto (sin visita)</option>
+            </select>
+          </label>
+        </div>
+        <div class="check-grid">
+          <label class="check"><input type="checkbox" name="activo"><span>Activo (se ofrece y se cobra)</span></label>
+          <label class="check"><input type="checkbox" name="desde"><span>Mostrar como "Desde $…"</span></label>
+          <label class="check"><input type="checkbox" name="aCotizar"><span>A cotizar</span></label>
+          <label class="check"><input type="checkbox" name="incluyeTraslado"><span>Incluye traslado (visita)</span></label>
+          <label class="check"><input type="checkbox" name="comboDesc"><span>Aplica descuento combo</span></label>
+          <label class="check"><input type="checkbox" name="recargoHorario"><span>Recibe recargo horario</span></label>
+        </div>
+        <fieldset class="internal">
+          <legend>🔒 Solo uso interno (nunca lo ve el tutor)</legend>
+          <div class="form-grid">
+            <label>Costo directo neto (CLP)<input name="costo" type="text" inputmode="numeric" autocomplete="off"></label>
+            <div class="margin-box"><span id="svc-margin" class="muted"></span></div>
+            <label class="full">Notas internas<textarea name="notas" rows="2"></textarea></label>
+          </div>
+        </fieldset>
+      </div>
+      <button type="submit" class="btn primary big">Guardar</button>
+      <button type="button" class="btn danger-outline" id="svc-delete">🗑 Eliminar servicio</button>
+    </form>
   </dialog>
 
   <dialog id="dlg-price" class="dlg">
