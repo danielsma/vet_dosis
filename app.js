@@ -630,6 +630,7 @@ if (typeof document !== 'undefined') {
     settings: { especie: 'perro', peso: '', theme: 'auto', nextNum: 1, clinic: { nombre: '', rut: '', telefono: '', direccion: '' } },
     boleta: newBoleta(),
     history: [],         // boletas finalizadas (más reciente primero)
+    logo: null,          // { dataUrl (JPEG), width, height } para el PDF
     calc: { itemId: null, dose: null, rounded: null, qty: 1, filter: 'todos', showResults: true },
     view: 'calc'
   };
@@ -1118,7 +1119,6 @@ if (typeof document !== 'undefined') {
     const h = rec.header;
     const out = [];
     out.push('🐾 *Resumen de atención veterinaria*');
-    if (rec.numero != null) out.push(`Comprobante N° ${fmtNum(rec.numero)}`);
     out.push(`Fecha: ${fmtDateTime(rec.fecha)}`);
     const pac = [h.paciente || null, [h.especie, h.peso ? `${h.peso} kg` : ''].filter(Boolean).join(', ') || null];
     if (pac[0] || pac[1]) out.push(`Paciente: ${pac[0] || '—'}${pac[1] ? ` (${pac[1]})` : ''}`);
@@ -1358,6 +1358,66 @@ if (typeof document !== 'undefined') {
     toast(`Boleta N° ${fmtNum(r.numero)} eliminada`);
   }
 
+  /* ================= LOGO ================= */
+  let logoPdfCache = null;
+  function logoForPdf() {
+    const L = state.logo;
+    if (!L || !L.dataUrl) return null;
+    if (logoPdfCache && logoPdfCache.src === L.dataUrl) return logoPdfCache.img;
+    const b64 = L.dataUrl.split(',')[1] || '';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const img = { bytes, width: L.width, height: L.height };
+    logoPdfCache = { src: L.dataUrl, img };
+    return img;
+  }
+
+  /** Lee un JPG/PNG, lo achica (máx. 360 px) y lo guarda como JPEG con fondo blanco. */
+  async function handleLogoFile(file) {
+    if (!file) return;
+    if (!/^image\/(png|jpe?g)$/i.test(file.type) && !/\.(png|jpe?g)$/i.test(file.name)) {
+      toast('Usa una imagen JPG o PNG', 3000); return;
+    }
+    const url = URL.createObjectURL(file);
+    try {
+      const im = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = () => reject(new Error('No se pudo leer la imagen'));
+        i.src = url;
+      });
+      const MAX = 360;
+      const k = Math.min(1, MAX / Math.max(im.naturalWidth, im.naturalHeight));
+      const w = Math.max(1, Math.round(im.naturalWidth * k)), h = Math.max(1, Math.round(im.naturalHeight * k));
+      const cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(im, 0, 0, w, h);
+      state.logo = { dataUrl: cv.toDataURL('image/jpeg', 0.9), width: w, height: h };
+      await Store.set('logo', state.logo);
+      logoChanged();
+      toast('Logo guardado ✔ Aparecerá en los PDF');
+    } catch (e) {
+      console.error(e); toast('No se pudo cargar el logo', 3000);
+    } finally {
+      URL.revokeObjectURL(url);
+      $('#logo-input').value = '';
+    }
+  }
+
+  function renderLogo() {
+    const has = !!(state.logo && state.logo.dataUrl);
+    $('#logo-preview').innerHTML = has
+      ? `<img src="${esc(state.logo.dataUrl)}" alt="Logo de la clínica">`
+      : '<span class="muted">Sin logo</span>';
+    $('#btn-logo-remove').classList.toggle('hidden', !has);
+    $('#logo-btn-text').textContent = has ? 'Cambiar logo' : 'Subir logo (JPG o PNG)';
+  }
+  function logoChanged() { renderLogo(); renderStorage(); }
+
   /* ================= PDF ================= */
   function safeName(s) {
     return norm(s).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30);
@@ -1381,22 +1441,50 @@ if (typeof document !== 'undefined') {
       return t + '…';
     };
 
+    // El N° correlativo es interno (historial / Excel): no se imprime para el tutor.
+    const logo = logoForPdf();
+    const fecha = new Date(rec.fecha);
+    const fechaTxt = isNaN(fecha) ? '' : `${pad2(fecha.getDate())}-${pad2(fecha.getMonth() + 1)}-${fecha.getFullYear()}`;
+    const horaTxt = isNaN(fecha) ? '' : `${pad2(fecha.getHours())}:${pad2(fecha.getMinutes())} hrs`;
+
     function pageHeader(first) {
       P.addPage();
       if (first) {
         P.rect(0, 0, W, 100, { fill: C.dark });
         P.rect(0, 100, W, 3, { fill: C.olive });
-        P.text(M, 40, fit(titulo, 300, 16, true), { size: 16, bold: true, color: '#ffffff' });
+        let tx = M;
+        if (logo) {
+          const box = 68, pad = 5;
+          P.rrect(M, 16, box, box, 10, { fill: '#ffffff' });
+          const k = Math.min((box - pad * 2) / logo.width, (box - pad * 2) / logo.height);
+          const iw = logo.width * k, ih = logo.height * k;
+          P.image(logo, M + (box - iw) / 2, 16 + (box - ih) / 2, iw, ih);
+          tx = M + box + 14;
+        }
+        const tw = 330 - (tx - M);
+        // Nombre: achica la letra (16 → 12) y, si aún no cabe, usa dos líneas
+        let ns = 16;
+        while (ns > 12 && P.textWidth(titulo, ns, true) > tw) ns -= 0.5;
+        let nameLines = P.wrap(titulo, tw, ns, true);
+        if (nameLines.length > 2) nameLines = [nameLines[0], fit(nameLines.slice(1).join(' '), tw, ns, true)];
+        const ny = nameLines.length > 1 ? 34 : 40;
+        nameLines.forEach((t, i) => P.text(tx, ny + i * (ns + 2), t, { size: ns, bold: true, color: '#ffffff' }));
+        const iy = ny + (nameLines.length - 1) * (ns + 2) + 18;
         const info = [clinic.rut ? `RUT ${clinic.rut}` : '', clinic.telefono, clinic.direccion].filter(Boolean);
-        P.wrap(info.join('  ·  '), 300, 9).slice(0, 2).forEach((t, i) => P.text(M, 58 + i * 12, t, { size: 9, color: C.soft }));
+        P.wrap(info.join('  ·  '), tw, 9).slice(0, nameLines.length > 1 ? 1 : 2).forEach((t, i) => P.text(tx, iy + i * 12, t, { size: 9, color: C.soft }));
         P.text(R, 36, isQuote ? 'COTIZACIÓN' : 'COMPROBANTE DE ATENCIÓN', { size: 10, bold: true, color: '#e9e4d2', align: 'right' });
-        P.text(R, 60, isQuote ? 'Sin número' : `N° ${fmtNum(rec.numero)}`, { size: 19, bold: true, color: '#ffffff', align: 'right' });
-        P.text(R, 79, fmtDateTime(rec.fecha), { size: 9, color: C.soft, align: 'right' });
+        if (isQuote) {
+          P.text(R, 60, 'Sin número', { size: 19, bold: true, color: '#ffffff', align: 'right' });
+          P.text(R, 79, fmtDateTime(rec.fecha), { size: 9, color: C.soft, align: 'right' });
+        } else {
+          P.text(R, 60, fechaTxt, { size: 19, bold: true, color: '#ffffff', align: 'right' });
+          P.text(R, 79, horaTxt, { size: 10, bold: true, color: C.soft, align: 'right' });
+        }
         y = 124;
       } else {
         P.rect(0, 0, W, 44, { fill: C.dark });
         P.text(M, 27, fit(titulo, 330, 10, true), { size: 10, bold: true, color: '#ffffff' });
-        P.text(R, 27, isQuote ? 'Cotización (continuación)' : `N° ${fmtNum(rec.numero)} (continuación)`, { size: 9, color: C.soft, align: 'right' });
+        P.text(R, 27, `${isQuote ? 'Cotización' : 'Comprobante'} ${fmtDateTime(rec.fecha)} (continuación)`, { size: 9, color: C.soft, align: 'right' });
         y = 68;
       }
     }
@@ -1492,9 +1580,9 @@ if (typeof document !== 'undefined') {
     try {
       const blob = recordPdf(rec);
       const pac = safeName(rec.header && rec.header.paciente);
-      const name = rec.numero != null
-        ? `boleta_${fmtNum(rec.numero)}${pac ? '_' + pac : ''}.pdf`
-        : `cotizacion_${localDay(rec.fecha)}${pac ? '_' + pac : ''}.pdf`;
+      const d = new Date(rec.fecha);
+      const stamp = `${localDay(rec.fecha)}_${pad2(d.getHours())}${pad2(d.getMinutes())}`;
+      const name = `${rec.numero != null ? 'boleta' : 'cotizacion'}_${stamp}${pac ? '_' + pac : ''}.pdf`;
       VetDocs.download(blob, name);
       toast(`⬇ ${name}`);
     } catch (e) {
@@ -1585,7 +1673,8 @@ if (typeof document !== 'undefined') {
         ['Catálogo', jsonBytes(state.catalog) + jsonBytes(state.meta), `${state.catalog.length} ítems`],
         ['Historial de boletas', jsonBytes(state.history), `${state.history.length} ${plural(state.history.length, 'boleta', 'boletas')}`],
         ['Boleta en curso', jsonBytes(state.boleta), `${state.boleta.lines.length} ítems`],
-        ['Ajustes', jsonBytes(state.settings), '']
+        ['Ajustes', jsonBytes(state.settings), ''],
+        ['Logo', state.logo ? jsonBytes(state.logo) : 0, state.logo ? `${state.logo.width}×${state.logo.height} px` : 'sin logo']
       ];
       const data = rows.reduce((s, r) => s + r[1], 0);
       let ls = 0;
@@ -1656,7 +1745,8 @@ if (typeof document !== 'undefined') {
     if (opts.history) { if (!all) await Store.del('history'); state.history = []; histOpen.clear(); }
     if (opts.draft) { if (!all) await Store.del('draft'); state.boleta = newBoleta(); }
     if (opts.settings) {
-      if (!all) await Store.del('settings');
+      if (!all) { await Store.del('settings'); await Store.del('logo'); }
+      state.logo = null;
       state.settings = { especie: 'perro', peso: '', theme, nextNum: 1, clinic: { nombre: '', rut: '', telefono: '', direccion: '' } };
     }
     invalidateStock();
@@ -1693,6 +1783,7 @@ if (typeof document !== 'undefined') {
     renderStockLocal();
     renderCatList();
     renderClinic();
+    renderLogo();
     renderAppInfo();
     renderStorage();
   }
@@ -2041,6 +2132,17 @@ if (typeof document !== 'undefined') {
       saveDraft();
     }));
 
+    // Logo para el PDF
+    $('#logo-input').addEventListener('change', (e) => handleLogoFile(e.target.files && e.target.files[0]));
+    $('#btn-logo-remove').addEventListener('click', async () => {
+      const ok = await confirmDialog('¿Quitar el logo?', 'Los PDF se generarán sin logo.', 'Quitar', 'Cancelar');
+      if (!ok) return;
+      state.logo = null;
+      await Store.del('logo');
+      logoChanged();
+      toast('Logo quitado');
+    });
+
     // Almacenamiento
     $('#btn-storage-refresh').addEventListener('click', renderStorage);
     $('#btn-clear-cache').addEventListener('click', clearOfflineCache);
@@ -2126,9 +2228,10 @@ if (typeof document !== 'undefined') {
     $('#csv-columns').textContent = CSV_COLUMNS.join(';');
     bindEvents();
     try {
-      const [catalog, meta, draft, settings, history] = await Promise.all([
-        Store.get('catalog'), Store.get('meta'), Store.get('draft'), Store.get('settings'), Store.get('history')
+      const [catalog, meta, draft, settings, history, logo] = await Promise.all([
+        Store.get('catalog'), Store.get('meta'), Store.get('draft'), Store.get('settings'), Store.get('history'), Store.get('logo')
       ]);
+      if (logo && logo.dataUrl) state.logo = logo;
       if (Array.isArray(history)) state.history = history;
       var migrated = false;
       if (Array.isArray(catalog)) {

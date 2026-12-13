@@ -237,6 +237,7 @@ const VetDocs = (() => {
   function pdf() {
     const PW = 595.28, PH = 841.89;
     const pages = [];
+    const images = [];   // { bytes: Uint8Array (JPEG), width, height }
     let cur = null;
     const f2 = (n) => (Math.round(n * 100) / 100).toString();
 
@@ -276,6 +277,25 @@ const VetDocs = (() => {
       return api;
     }
 
+    /** Rectángulo con esquinas redondeadas (relleno). */
+    function rrect(x, y, w, h, r, o = {}) {
+      const k = 0.5523 * r, X = x, Y = PH - y - h;
+      cur.push(`q ${hexRgb(o.fill || '#ffffff')} rg ${f2(X + r)} ${f2(Y)} m ${f2(X + w - r)} ${f2(Y)} l `
+        + `${f2(X + w - r + k)} ${f2(Y)} ${f2(X + w)} ${f2(Y + r - k)} ${f2(X + w)} ${f2(Y + r)} c ${f2(X + w)} ${f2(Y + h - r)} l `
+        + `${f2(X + w)} ${f2(Y + h - r + k)} ${f2(X + w - r + k)} ${f2(Y + h)} ${f2(X + w - r)} ${f2(Y + h)} c ${f2(X + r)} ${f2(Y + h)} l `
+        + `${f2(X + r - k)} ${f2(Y + h)} ${f2(X)} ${f2(Y + h - r + k)} ${f2(X)} ${f2(Y + h - r)} c ${f2(X)} ${f2(Y + r)} l `
+        + `${f2(X)} ${f2(Y + r - k)} ${f2(X + r - k)} ${f2(Y)} ${f2(X + r)} ${f2(Y)} c f Q`);
+      return api;
+    }
+
+    /** Imagen JPEG (bytes) dibujada en la caja x, y, w, h. */
+    function image(img, x, y, w, h) {
+      let idx = images.indexOf(img);
+      if (idx < 0) { images.push(img); idx = images.length - 1; }
+      cur.push(`q ${f2(w)} 0 0 ${f2(h)} ${f2(x)} ${f2(PH - y - h)} cm /Im${idx + 1} Do Q`);
+      return api;
+    }
+
     function line(x1, y1, x2, y2, o = {}) {
       cur.push(`q ${hexRgb(o.color || '#cccccc')} RG ${f2(o.width || 0.8)} w ${o.dash ? '[3 2] 0 d ' : ''}${f2(x1)} ${f2(PH - y1)} m ${f2(x2)} ${f2(PH - y2)} l S Q`);
       return api;
@@ -308,11 +328,19 @@ const VetDocs = (() => {
       objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
       objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
       const kids = [];
+      const imgBase = 5 + pages.length * 2;
+      const xobj = images.length
+        ? ` /XObject << ${images.map((_, k) => `/Im${k + 1} ${imgBase + k} 0 R`).join(' ')} >>` : '';
+      images.forEach((img, k) => {
+        let bin = '';
+        for (let i = 0; i < img.bytes.length; i++) bin += String.fromCharCode(img.bytes[i]);
+        objs[imgBase + k] = `<< /Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${bin.length} >>\nstream\n${bin}\nendstream`;
+      });
       pages.forEach((ops, i) => {
         const pageId = 5 + i * 2, contId = 6 + i * 2;
         const stream = ops.join('\n');
         objs[contId] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
-        objs[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contId} 0 R >>`;
+        objs[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${xobj} >> /Contents ${contId} 0 R >>`;
         kids.push(`${pageId} 0 R`);
       });
       objs[2] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages.length} >>`;
@@ -331,7 +359,7 @@ const VetDocs = (() => {
       return new Blob([bytes], { type: 'application/pdf' });
     }
 
-    const api = { W: PW, H: PH, addPage, setPage, text, rect, line, wrap, textWidth, output, pageCount: () => pages.length };
+    const api = { W: PW, H: PH, addPage, setPage, text, rect, rrect, image, line, wrap, textWidth, output, pageCount: () => pages.length };
     return api;
   }
 
