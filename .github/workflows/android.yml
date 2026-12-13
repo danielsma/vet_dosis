@@ -9,6 +9,7 @@ on:
       - 'docs.js'
       - 'styles.css'
       - 'manifest.json'
+      - 'sw.js'
       - 'icons/**'
       - 'android-build/**'
       - '.github/workflows/android.yml'
