@@ -1277,24 +1277,15 @@ if (typeof document !== 'undefined') {
   function serviceByCode(code) { return state.services.find((s) => s.codigo === String(code || '').toUpperCase()) || null; }
   function activeServices() { return state.services.filter((s) => s.activo); }
 
-  /** Carga el catálogo de servicios: el importado (si existe) o el incluido en la app. */
+  /** Carga el catálogo de servicios guardado en el teléfono (lo sube el usuario: servicios.csv). */
   async function loadServices() {
     const stored = await Store.get('services');
-    if (stored && Array.isArray(stored.items) && stored.items.length) {
+    if (stored && Array.isArray(stored.items)) {
       state.services = stored.items;
       state.servMeta = stored.meta || { fuente: 'importado' };
-      return;
-    }
-    try {
-      const res = await fetch('./servicios.csv', { cache: 'no-cache' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const r = buildServices(decodeBytes(await res.arrayBuffer()));
-      state.services = r.items;
-      state.servMeta = { fuente: 'incluido', archivo: 'servicios.csv', total: r.items.length, warnings: r.warnings };
-    } catch (e) {
-      console.error('No se pudo cargar servicios.csv', e);
+    } else {
       state.services = [];
-      state.servMeta = { fuente: 'error', error: String(e.message || e) };
+      state.servMeta = null;
     }
   }
 
@@ -1312,14 +1303,14 @@ if (typeof document !== 'undefined') {
     } finally { $('#svc-input').value = ''; }
   }
 
-  async function resetServicesToBundled() {
-    const ok = await confirmDialog('¿Usar los servicios incluidos?',
-      'Se descartarán los cambios e importaciones de servicios hechos en este teléfono y se usará el catálogo que trae la app. Si quieres conservarlos, primero usa "Exportar servicios.csv".', 'Sí, usar incluidos', 'Cancelar', false);
+  async function clearServices() {
+    const ok = await confirmDialog('¿Quitar el catálogo de servicios?',
+      `Se borrarán los ${state.services.length} servicios de este teléfono. Las boletas ya guardadas no cambian. Si quieres conservarlos, primero usa "Exportar servicios.csv".`, 'Sí, quitar');
     if (!ok) return;
     await Store.del('services');
     await loadServices();
     renderServicesCard(); renderCatalogView();
-    toast('Usando el catálogo de servicios incluido');
+    toast('Catálogo de servicios quitado');
   }
 
   function renderServicesCard() {
@@ -1327,19 +1318,18 @@ if (typeof document !== 'undefined') {
     if (!el) return;
     const m = state.servMeta || {};
     const act = activeServices().length, tot = state.services.length;
-    if (m.fuente === 'error' || !tot) {
-      el.innerHTML = `<p class="warn-text">No se pudo cargar el catálogo de servicios${m.error ? ` (${esc(m.error)})` : ''}. Importa servicios.csv.</p>`;
+    if (!tot) {
+      el.innerHTML = '<p class="muted" style="margin:0">Aún no hay servicios. Sube tu archivo <b>servicios.csv</b> con "Importar servicios.csv", o créalos uno a uno en "Configurar servicios".</p>';
     } else {
       el.innerHTML = `
         <div><b>${tot}</b> servicios · <b>${act}</b> activos${tot - act ? ` · ${tot - act} inactivos` : ''}</div>
         <div class="muted">${m.fuente === 'editado'
           ? `Configurado en este teléfono${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`
-          : m.fuente === 'importado'
-            ? `Importado: ${esc(m.archivo || 'servicios.csv')}${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`
-            : 'Catálogo incluido en la app (servicios.csv)'}</div>
+          : `Importado: ${esc(m.archivo || 'servicios.csv')}${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`}</div>
         ${(m.warnings || []).length ? `<details class="warn-box"><summary>⚠ ${m.warnings.length} observaciones</summary><ul>${m.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}`;
     }
-    $('#btn-svc-reset').classList.toggle('hidden', !servicesLocal());
+    $('#btn-svc-reset').classList.toggle('hidden', !tot);
+    $('#btn-svc-export').disabled = !tot;
   }
 
   /* --- Configurar servicios (menú de administración) --- */
@@ -1355,7 +1345,7 @@ if (typeof document !== 'undefined') {
   const IVA = 0.19;
   const admin = { filter: 'todos', editing: null };
 
-  function servicesLocal() { return !!(state.servMeta && state.servMeta.fuente !== 'incluido' && state.servMeta.fuente !== 'error'); }
+  function servicesLocal() { return state.services.length > 0; }
 
   async function persistServices(msg) {
     state.services.sort((a, b) => a.orden - b.orden || a.codigo.localeCompare(b.codigo));
@@ -1502,7 +1492,7 @@ if (typeof document !== 'undefined') {
     const peso = getPeso();
     const sedRec = sedationCodeForWeight(peso);
     const list = activeServices().filter((s) => !q || norm(`${s.codigo} ${s.nombre} ${s.categoria}`).includes(q));
-    if (!state.services.length) { ul.innerHTML = '<li class="muted" style="padding:14px 4px">No hay catálogo de servicios cargado.</li>'; return; }
+    if (!state.services.length) { ul.innerHTML = '<li class="muted" style="padding:14px 4px">Aún no hay servicios. Súbelos en <b>Catálogo → Servicios → Importar servicios.csv</b>.</li>'; return; }
     if (!list.length) { ul.innerHTML = '<li class="muted" style="padding:14px 4px">No hay servicios que coincidan.</li>'; return; }
     let cat = null;
     ul.innerHTML = list.map((s) => {
@@ -2184,7 +2174,7 @@ if (typeof document !== 'undefined') {
         ['Historial de boletas', jsonBytes(state.history), `${state.history.length} ${plural(state.history.length, 'boleta', 'boletas')}`],
         ['Boleta en curso', jsonBytes(state.boleta), `${state.boleta.lines.length} ítems`],
         ['Servicios', servicesLocal() ? jsonBytes(state.services) : 0,
-          `${state.services.length} · ${servicesLocal() ? 'configurados en el teléfono' : 'incluidos en la app'}`],
+          `${state.services.length} servicios`],
         ['Ajustes', jsonBytes(state.settings), ''],
         ['Logo', state.logo ? jsonBytes(state.logo) : 0, state.logo ? `${state.logo.width}×${state.logo.height} px` : 'sin logo']
       ];
@@ -2352,7 +2342,7 @@ if (typeof document !== 'undefined') {
       const ignored = items.filter((it) => it.tipo === 'servicio').length;
       items = items.filter((it) => it.tipo !== 'servicio');
       if (ignored) {
-        meta.warnings = [...(meta.warnings || []), `Se ignoraron ${ignored} servicios del CSV de productos: los servicios se toman solo de servicios.csv.`];
+        meta.warnings = [...(meta.warnings || []), `Se ignoraron ${ignored} servicios del CSV de productos: los servicios se suben aparte con servicios.csv (Catálogo → Servicios).`];
         meta.total = items.length;
       }
       state.catalog = items;
@@ -2593,7 +2583,7 @@ if (typeof document !== 'undefined') {
 
     // Catálogo de servicios
     $('#svc-input').addEventListener('change', (e) => importServicesFile(e.target.files && e.target.files[0]));
-    $('#btn-svc-reset').addEventListener('click', resetServicesToBundled);
+    $('#btn-svc-reset').addEventListener('click', clearServices);
     $('#btn-svc-admin').addEventListener('click', openServicesAdmin);
     $('#btn-svc-export').addEventListener('click', exportServicesCSV);
     $('#adm-search').addEventListener('input', renderAdminList);

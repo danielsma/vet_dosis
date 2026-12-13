@@ -80,14 +80,14 @@ La misma app se empaqueta como APK con [Capacitor](https://capacitorjs.com/), co
 
 ## Servicios (servicios.csv)
 
-El **único** catálogo de servicios es `servicios.csv` (incluido en la app). Los servicios que vengan en el CSV de productos se ignoran. Columnas: `codigo, orden, categoria, nombre, descripcion_incluye, se_cobra_aparte, precio_con_iva, costo_directo_neto, incluye_traslado, tipo_cobro, aplica_descuento_combo, precio_desde, a_cotizar, recibe_recargo_horario, activo, notas_internas`.
+El **único** catálogo de servicios es `servicios.csv`, que **se sube aparte** en la app (Catálogo → Servicios → Importar servicios.csv). La app no trae servicios precargados. Los servicios que vengan en el CSV de productos se ignoran. Columnas: `codigo, orden, categoria, nombre, descripcion_incluye, se_cobra_aparte, precio_con_iva, costo_directo_neto, incluye_traslado, tipo_cobro, aplica_descuento_combo, precio_desde, a_cotizar, recibe_recargo_horario, activo, notas_internas`.
 
 - Se buscan y cobran por **código** (B1, P3, S2…). `costo_directo_neto` y `notas_internas` nunca se muestran ni salen en PDF/resumen.
 - `activo = false` → no se ofrece. `precio_desde` → "Desde $X" (valor editable en la boleta). Sin precio + `a_cotizar` → "A cotizar".
 - Reglas: un solo servicio base por visita (B1/B2/B3; agregar otro lo reemplaza, p. ej. B3 → B1). B4C/B4P para la 2ª mascota. X1S/X1M/X1G/X3 ya incluyen la visita (quitan la base). Sedación según peso: <10 kg S1, 10–25 kg S2, >25 kg S3.
 - Insumos básicos (jeringas, agujas, algodón, gasas, guantes, tórulas) se agregan sin cobro (descuentan stock).
 - **Catálogo → Servicios → ⚙ Configurar servicios:** ver todos (activos e inactivos), editar cualquier campo, crear, activar/desactivar con un interruptor y eliminar. Muestra el margen (precio neto sin IVA − costo). Los cambios quedan en el teléfono (y en el respaldo).
-- **Exportar / Importar servicios.csv** (mismo formato de 16 columnas) y **Volver a los servicios incluidos en la app**.
+- **Exportar / Importar servicios.csv** (mismo formato de 16 columnas) y **Quitar catálogo de servicios**.
 
 ## Respaldo de datos
 

@@ -25,7 +25,7 @@ if ! grep -q "CACHE_VERSION = 'vetdosis-v$VERSION'" "$ROOT/sw.js"; then
 fi
 
 # 2. Archivos web (sin service worker: dentro del APK no se usa)
-cp "$ROOT"/index.html "$ROOT"/app.js "$ROOT"/docs.js "$ROOT"/styles.css "$ROOT"/manifest.json "$ROOT"/servicios.csv "$WORK/www/"
+cp "$ROOT"/index.html "$ROOT"/app.js "$ROOT"/docs.js "$ROOT"/styles.css "$ROOT"/manifest.json "$WORK/www/"
 cp -r "$ROOT/icons" "$WORK/www/icons"
 
 # 3. Proyecto Capacitor

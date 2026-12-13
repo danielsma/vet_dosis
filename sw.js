@@ -13,7 +13,6 @@ const ASSETS = [
   './app.js',
   './docs.js',
   './manifest.json',
-  './servicios.csv',
   './icons/icon.svg',
   './icons/icon-maskable.svg',
   './icons/icon-192.png',
