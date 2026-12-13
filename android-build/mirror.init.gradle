@@ -1,0 +1,10 @@
+// Usa la copia oficial de Google de Maven Central antes que Maven Central
+// (Maven Central a veces responde "429 Too Many Requests" a GitHub Actions).
+def MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
+settingsEvaluated { settings ->
+  settings.pluginManagement.repositories { maven { url MIRROR } }
+}
+allprojects {
+  buildscript.repositories { maven { url MIRROR } }
+  repositories { maven { url MIRROR } }
+}
