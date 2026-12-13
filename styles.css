@@ -513,3 +513,13 @@ label.check input { width: 20px; height: 20px; accent-color: var(--danger); flex
   .hist-actions { grid-template-columns: 1fr; }
   .nav-btn { font-size: .68rem; }
 }
+
+/* Logo de la clínica (PDF) */
+.logo-row { display: grid; grid-template-columns: 96px 1fr; gap: 12px; align-items: center; margin-top: 14px; }
+.logo-preview {
+  width: 96px; height: 96px; border-radius: 14px; background: #fff; border: 1px solid var(--border);
+  display: grid; place-items: center; overflow: hidden; font-size: .8rem; text-align: center;
+}
+.logo-preview img { max-width: 86px; max-height: 86px; object-fit: contain; }
+.logo-actions { display: grid; gap: 8px; }
+.logo-actions .file-btn { margin-top: 0; }
