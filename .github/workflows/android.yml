@@ -1,4 +1,4 @@
-name: APK Android (dsibma)
+name: APK Android (Dosis PiaVet)
 
 on:
   push:
@@ -50,7 +50,7 @@ jobs:
       - name: Guardar APK como artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: dsibma-apk
+          name: Dosis-PiaVet-apk
           path: android-build/out/*.apk
           retention-days: 30
 
@@ -60,10 +60,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           V="$(cat android-build/out/VERSION)"
-          APK="android-build/out/dsibma-$V.apk"
+          APK="android-build/out/Dosis-PiaVet-$V.apk"
           if gh release view "v$V" >/dev/null 2>&1; then
             gh release upload "v$V" "$APK" --clobber
           else
-            gh release create "v$V" "$APK" --title "dsibma $V" \
-              --notes "Descarga **dsibma-$V.apk** e instálalo en el teléfono. Si ya tienes dsibma, se instala encima y conserva tus datos."
+            gh release create "v$V" "$APK" --title "Dosis PiaVet $V" \
+              --notes "Descarga **Dosis-PiaVet-$V.apk** e instálalo en el teléfono. Si ya tienes la app, se instala encima y conserva tus datos."
           fi

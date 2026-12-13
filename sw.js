@@ -1,10 +1,10 @@
 /* =====================================================================
-   VetDosis Offline — Service Worker (cache-first)
+   Dosis PiaVet — Service Worker (cache-first)
    IMPORTANTE: cada vez que modifiques un archivo de la app, cambia
    CACHE_VERSION para que los teléfonos descarguen la nueva versión.
    ===================================================================== */
 // IMPORTANTE: debe coincidir con APP_VERSION de app.js (el APK lo verifica al construir).
-const CACHE_VERSION = 'vetdosis-v1.2.0';
+const CACHE_VERSION = 'vetdosis-v1.2.1';
 
 const ASSETS = [
   './',
