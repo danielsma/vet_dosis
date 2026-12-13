@@ -1,5 +1,5 @@
 /* =====================================================================
-   VetDosis Offline — docs.js
+   Dosis PiaVet — docs.js
    Generadores de documentos 100% offline y sin dependencias:
      · VetDocs.xlsx(sheets)  → Blob .xlsx (Excel / Google Sheets / LibreOffice)
      · VetDocs.pdf()         → constructor simple de PDF (A4, Helvetica)

@@ -1,5 +1,5 @@
 /* =====================================================================
-   VetDosis Offline — app.js
+   Dosis PiaVet — app.js (autor: dsibma)
    JavaScript vanilla, sin dependencias. Organizado en módulos:
      1. Utilidades (formato, números, texto)
      2. Lector CSV + normalización del catálogo (18 columnas)
@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
@@ -1572,7 +1572,7 @@ if (typeof document !== 'undefined') {
     for (let i = 0; i < n; i++) {
       P.setPage(i);
       P.line(M, H - 46, R, H - 46, { color: C.line, width: 0.6 });
-      P.text(M, H - 32, 'Documento no válido como boleta tributaria (SII) · Generado con VetDosis Offline', { size: 7.5, color: C.muted });
+      P.text(M, H - 32, 'Documento no válido como boleta tributaria (SII) · Generado con Dosis PiaVet', { size: 7.5, color: C.muted });
       P.text(R, H - 32, `Página ${i + 1} de ${n}`, { size: 7.5, color: C.muted, align: 'right' });
     }
     return P.output();
@@ -1641,7 +1641,7 @@ if (typeof document !== 'undefined') {
           it.stock != null ? effStock(it) : null])
     };
     const blob = VetDocs.xlsx([boletas, detalle, stock]);
-    const name = `dsibma_historial_${localDay(new Date().toISOString())}.xlsx`;
+    const name = `dosis_piavet_historial_${localDay(new Date().toISOString())}.xlsx`;
     try {
       const how = await VetDocs.save(blob, name, 'Historial Excel');
       if (how === 'downloaded') toast(`⬇ ${name} · ${recs.length} ${plural(recs.length, 'boleta', 'boletas')}`, 3000);
@@ -1663,7 +1663,7 @@ if (typeof document !== 'undefined') {
       }
     };
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-    const name = `dsibma_respaldo_${localDay(now.toISOString())}_${pad2(now.getHours())}${pad2(now.getMinutes())}.json`;
+    const name = `dosis_piavet_respaldo_${localDay(now.toISOString())}_${pad2(now.getHours())}${pad2(now.getMinutes())}.json`;
     try {
       const how = await VetDocs.save(blob, name, 'Respaldo de datos');
       if (how === 'cancelled') return;
@@ -1880,6 +1880,7 @@ if (typeof document !== 'undefined') {
     const standalone = window.matchMedia && matchMedia('(display-mode: standalone)').matches;
     $('#app-info').innerHTML = `
       <li><span>Versión app</span><span>${APP_VERSION}</span></li>
+      <li><span>Desarrollado por</span><span>dsibma</span></li>
       ${IS_NATIVE ? '' : `<li><span>Caché offline</span><span>${esc(swVersion)}</span></li>`}
       <li><span>Almacenamiento</span><span>${esc(Store.mode())}</span></li>
       <li><span>Modo</span><span>${IS_NATIVE ? 'App Android (APK)' : standalone ? 'Instalada (pantalla de inicio)' : 'Navegador'}</span></li>

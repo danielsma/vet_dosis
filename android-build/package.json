@@ -1,8 +1,8 @@
 {
-  "name": "dsibma-android",
+  "name": "dosis-piavet-android",
   "private": true,
   "version": "0.0.0",
-  "description": "Empaquetado Android (Capacitor) de VetDosis Offline como dsibma",
+  "description": "Empaquetado Android (Capacitor) de Dosis PiaVet (autor: dsibma)",
   "dependencies": {
     "@capacitor/android": "^7.0.0",
     "@capacitor/app": "^7.0.0",

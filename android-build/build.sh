@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Construye el APK firmado de dsibma a partir de la app web (Capacitor).
+# Construye el APK firmado de Dosis PiaVet a partir de la app web (Capacitor).
 # Lo ejecuta GitHub Actions (.github/workflows/android.yml).
 # Secretos necesarios: KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS
 set -euo pipefail
@@ -66,7 +66,7 @@ echo "build-tools: $BT"
 "$BT/zipalign" -f -p 4 "$UNSIGNED" "$WORK/aligned.apk"
 "$BT/apksigner" sign --ks "$WORK/release.jks" --ks-key-alias "${KEY_ALIAS:-dsibma}" \
   --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
-  --out "$OUT/dsibma-$VERSION.apk" "$WORK/aligned.apk"
-"$BT/apksigner" verify --print-certs "$OUT/dsibma-$VERSION.apk" | head -3
+  --out "$OUT/Dosis-PiaVet-$VERSION.apk" "$WORK/aligned.apk"
+"$BT/apksigner" verify --print-certs "$OUT/Dosis-PiaVet-$VERSION.apk" | head -3
 rm -f "$WORK/release.jks"
 ls -la "$OUT"
