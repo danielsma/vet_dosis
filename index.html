@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>VetDosis Offline</title>
   <meta name="description" content="Calculadora de dosis veterinaria y boleta temporal 100% offline.">
-  <meta name="theme-color" content="#0f766e">
+  <meta name="theme-color" content="#1f2a1b">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="VetDosis">
@@ -71,17 +71,9 @@
     <section id="view-boleta" class="view" aria-label="Boleta">
       <details class="card" id="boleta-header" open>
         <summary><h2>Datos del paciente <small class="muted">(opcional)</small></h2></summary>
+        <div class="patient-chip" id="patient-chip"></div>
         <div class="form-grid">
           <label>Nombre paciente<input data-h="paciente" type="text" autocomplete="off"></label>
-          <label>Especie
-            <select data-h="especie">
-              <option value="">—</option>
-              <option value="Perro">Perro</option>
-              <option value="Gato">Gato</option>
-              <option value="Otro">Otro</option>
-            </select>
-          </label>
-          <label>Peso (kg)<input data-h="peso" type="text" inputmode="decimal" autocomplete="off"></label>
           <label>Tutor<input data-h="tutor" type="text" autocomplete="off"></label>
           <label class="full">Notas<textarea data-h="notas" rows="2"></textarea></label>
         </div>
@@ -99,16 +91,66 @@
         </div>
       </div>
 
+      <div class="card" id="discount-card">
+        <div class="card-title-row">
+          <h2>Descuento</h2>
+          <span id="discount-info" class="muted"></span>
+        </div>
+        <div class="discount-row">
+          <div class="seg" id="disc-type" role="radiogroup" aria-label="Tipo de descuento">
+            <button type="button" class="seg-btn" data-disc="pct" role="radio">%</button>
+            <button type="button" class="seg-btn" data-disc="monto" role="radio">$ Monto</button>
+          </div>
+          <div class="disc-field"><span id="disc-prefix">%</span><input id="disc-value" type="text" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Valor del descuento"></div>
+        </div>
+        <div class="chips" id="disc-quick">
+          <button type="button" class="chip" data-quick="5">5%</button>
+          <button type="button" class="chip" data-quick="10">10%</button>
+          <button type="button" class="chip" data-quick="15">15%</button>
+          <button type="button" class="chip" data-quick="20">20%</button>
+          <button type="button" class="chip" data-quick="0">Sin descuento</button>
+        </div>
+        <label><span>Motivo <small class="muted">(opcional)</small></span><input id="disc-motivo" type="text" autocomplete="off" placeholder="Ej. Cliente frecuente"></label>
+      </div>
+
       <div class="total-bar">
-        <span>TOTAL GENERAL</span>
+        <div class="tb-left">
+          <span>TOTAL GENERAL</span>
+          <small id="total-detail"></small>
+        </div>
         <strong id="total">$0</strong>
       </div>
 
       <div class="card actions">
-        <button type="button" class="btn primary big" id="btn-copy">📋 Copiar Resumen (WhatsApp / Respaldo)</button>
+        <button type="button" class="btn primary big" id="btn-finalize">✔ Finalizar y guardar en historial</button>
+        <div class="row-2 tight">
+          <button type="button" class="btn outline" id="btn-pdf-draft">⬇ PDF cotización</button>
+          <button type="button" class="btn outline" id="btn-copy">📋 Copiar resumen</button>
+        </div>
         <button type="button" class="btn outline hidden" id="btn-share">Compartir…</button>
-        <button type="button" class="btn danger-outline" id="btn-clear">Limpiar / Nueva Boleta</button>
+        <button type="button" class="btn danger-outline" id="btn-clear">Limpiar / Nueva boleta</button>
       </div>
+    </section>
+
+    <!-- ===================== HISTORIAL ===================== -->
+    <section id="view-historial" class="view" aria-label="Historial">
+      <div class="card">
+        <div class="card-title-row">
+          <h2>Historial de boletas</h2>
+          <span id="hist-count" class="muted"></span>
+        </div>
+        <div class="hist-stats" id="hist-stats"></div>
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M10 4a6 6 0 1 0 3.87 10.59l4.27 4.27 1.41-1.41-4.27-4.27A6 6 0 0 0 10 4zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"/></svg>
+          <input id="hist-search" type="search" placeholder="N°, paciente, tutor o ítem…" autocomplete="off" aria-label="Buscar en historial">
+        </div>
+        <div class="row-2 dates">
+          <label>Desde<input id="hist-from" type="date"></label>
+          <label>Hasta<input id="hist-to" type="date"></label>
+        </div>
+        <button type="button" class="btn outline" id="btn-xlsx" style="margin-top:12px">⬇ Descargar Excel (.xlsx)</button>
+      </div>
+      <ul id="hist-list" class="hist-list"></ul>
     </section>
 
     <!-- ===================== CATÁLOGO / CSV ===================== -->
@@ -121,6 +163,7 @@
           <input id="csv-input" type="file" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
         </label>
         <div id="import-warnings"></div>
+        <div id="stock-local" class="stock-local"></div>
       </div>
 
       <div class="card">
@@ -133,6 +176,28 @@
           <input id="cat-search" type="search" placeholder="Filtrar catálogo…" autocomplete="off" aria-label="Filtrar catálogo">
         </div>
         <ul id="cat-list" class="cat-list"></ul>
+      </div>
+
+      <div class="card">
+        <h2>Datos para la boleta (PDF)</h2>
+        <div class="form-grid">
+          <label class="full">Clínica / profesional<input data-clinic="nombre" type="text" autocomplete="off" placeholder="Ej. Dra. Pía Farah · Veterinaria a domicilio"></label>
+          <label>RUT<input data-clinic="rut" type="text" autocomplete="off" placeholder="12.345.678-9"></label>
+          <label>Teléfono<input data-clinic="telefono" type="text" inputmode="tel" autocomplete="off" placeholder="+56 9 …"></label>
+          <label class="full">Dirección / correo<input data-clinic="direccion" type="text" autocomplete="off"></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <h2>Almacenamiento</h2>
+          <button type="button" class="link-btn" id="btn-storage-refresh">Recalcular</button>
+        </div>
+        <div id="storage-info" class="storage-info"><p class="muted">Calculando…</p></div>
+        <div class="row-2">
+          <button type="button" class="btn outline" id="btn-clear-cache">Borrar caché offline</button>
+          <button type="button" class="btn danger-outline" id="btn-wipe">Eliminar base de datos…</button>
+        </div>
       </div>
 
       <div class="card">
@@ -169,9 +234,13 @@
       </span>
       <span>Boleta</span>
     </button>
+    <button type="button" class="nav-btn" data-view="historial">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M13 3a9 9 0 0 0-9 9H1l3.9 3.9L8.8 12H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8H12z"/></svg>
+      <span>Historial</span>
+    </button>
     <button type="button" class="nav-btn" data-view="catalogo">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M4 4h16v4H4V4zm0 6h16v10H4V10zm4 3v2h8v-2H8z"/></svg>
-      <span>Catálogo / CSV</span>
+      <span>Catálogo</span>
     </button>
   </nav>
 
@@ -181,7 +250,7 @@
       <h3 id="confirm-title">¿Confirmar?</h3>
       <p id="confirm-msg" class="muted"></p>
       <div class="row-2">
-        <button value="cancel" class="btn outline">Cancelar</button>
+        <button value="cancel" class="btn outline" id="confirm-cancel">Cancelar</button>
         <button value="ok" class="btn danger" id="confirm-ok">Aceptar</button>
       </div>
     </form>
@@ -213,8 +282,39 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-done" class="dlg">
+    <div class="done">
+      <div class="done-icon" aria-hidden="true">✔</div>
+      <h3 id="done-title">Boleta guardada</h3>
+      <p id="done-msg" class="muted"></p>
+      <button type="button" class="btn primary big" id="done-pdf">⬇ Descargar PDF</button>
+      <div class="row-2">
+        <button type="button" class="btn outline" id="done-copy">📋 Copiar resumen</button>
+        <button type="button" class="btn outline" data-close>Listo</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-wipe" class="dlg">
+    <form id="wipe-form" method="dialog">
+      <h3>Eliminar base de datos</h3>
+      <p class="muted" style="margin:0">Elige qué borrar de este teléfono. Esta acción no se puede deshacer.</p>
+      <label class="check"><input type="checkbox" name="catalog" checked><span>Catálogo importado (CSV) y descuentos de stock</span></label>
+      <label class="check"><input type="checkbox" name="history" checked><span>Historial de boletas <b id="wipe-hist-n"></b></span></label>
+      <label class="check"><input type="checkbox" name="draft" checked><span>Boleta en curso</span></label>
+      <label class="check"><input type="checkbox" name="settings"><span>Ajustes, datos de la clínica y numeración</span></label>
+      <button type="button" class="btn outline" id="wipe-backup">⬇ Descargar respaldo Excel antes</button>
+      <label>Escribe <b>ELIMINAR</b> para confirmar<input id="wipe-confirm" type="text" autocomplete="off" autocapitalize="characters"></label>
+      <div class="row-2">
+        <button value="cancel" class="btn outline">Cancelar</button>
+        <button value="ok" class="btn danger" id="wipe-ok" disabled>Eliminar</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <script src="./docs.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

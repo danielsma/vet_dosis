@@ -3,13 +3,14 @@
    IMPORTANTE: cada vez que modifiques un archivo de la app, cambia
    CACHE_VERSION para que los teléfonos descarguen la nueva versión.
    ===================================================================== */
-const CACHE_VERSION = 'vetdosis-v1.0.0';
+const CACHE_VERSION = 'vetdosis-v1.1.1';
 
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './docs.js',
   './manifest.json',
   './icons/icon.svg',
   './icons/icon-maskable.svg',
