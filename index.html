@@ -91,6 +91,14 @@
         </div>
       </div>
 
+      <div class="card" id="adjust-card">
+        <div class="card-title-row"><h2>Recargos y descuentos</h2></div>
+        <div id="suggestions"></div>
+        <div class="adj-group"><span class="adj-label">Horario</span><div class="chips" id="adj-horario"></div></div>
+        <div class="adj-group"><span class="adj-label">Zona</span><div class="chips" id="adj-zona"></div></div>
+        <div id="adj-applied"></div>
+      </div>
+
       <div class="card" id="discount-card">
         <div class="card-title-row">
           <h2>Descuento</h2>
@@ -109,6 +117,10 @@
           <button type="button" class="chip" data-quick="15">15%</button>
           <button type="button" class="chip" data-quick="20">20%</button>
           <button type="button" class="chip" data-quick="0">Sin descuento</button>
+        </div>
+        <div id="disc-presets-wrap" class="hidden">
+          <span class="adj-label">Predefinidos</span>
+          <div class="chips" id="disc-presets"></div>
         </div>
         <label><span>Motivo <small class="muted">(opcional)</small></span><input id="disc-motivo" type="text" autocomplete="off" placeholder="Ej. Cliente frecuente"></label>
       </div>
@@ -130,6 +142,49 @@
         <button type="button" class="btn outline hidden" id="btn-share">Compartir…</button>
         <button type="button" class="btn danger-outline" id="btn-clear">Limpiar / Nueva boleta</button>
       </div>
+    </section>
+
+    <!-- ===================== SERVICIOS ===================== -->
+    <section id="view-servicios" class="view" aria-label="Servicios, descuentos y recargos">
+      <div class="seg sub-tabs" id="svc-tabs" role="tablist">
+        <button type="button" class="seg-btn active" data-stab="servicios" role="tab">Servicios</button>
+        <button type="button" class="seg-btn" data-stab="descuentos" role="tab">Descuentos</button>
+        <button type="button" class="seg-btn" data-stab="recargos" role="tab">Recargos</button>
+      </div>
+      <div data-stab-panel="servicios">
+      <div class="card">
+        <h2>Catálogo de servicios</h2>
+        <div id="svc-info" class="sync-info"></div>
+        <div class="row-2">
+          <button type="button" class="btn outline" id="btn-svc-export">⬇ Exportar servicios.csv</button>
+          <label class="btn outline file-btn">
+            <span>⬆ Importar servicios.csv</span>
+            <input id="svc-input" type="file" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
+          </label>
+        </div>
+        <button type="button" class="btn danger-outline hidden" id="btn-svc-reset" style="margin-top:10px">Quitar catálogo de servicios</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <h2>Servicios</h2>
+          <small id="adm-count" class="muted"></small>
+        </div>
+        <button type="button" class="btn primary" id="adm-new">＋ Nuevo servicio</button>
+        <div class="search-box" style="margin-top:10px">
+          <input id="adm-search" type="search" placeholder="Buscar por código o nombre…" autocomplete="off">
+        </div>
+        <div class="chips" id="adm-filter">
+          <button type="button" class="chip active" data-f="todos">Todos</button>
+          <button type="button" class="chip" data-f="activos">Activos</button>
+          <button type="button" class="chip" data-f="inactivos">Inactivos</button>
+        </div>
+        <p class="muted adm-help">Toca un servicio para editarlo. El interruptor lo activa o desactiva.</p>
+        <ul id="adm-list" class="result-list dlg-list adm-list"></ul>
+      </div>
+      </div>
+      <div data-stab-panel="descuentos" class="hidden"><div id="rules-desc"></div></div>
+      <div data-stab-panel="recargos" class="hidden"><div id="rules-rec"></div></div>
     </section>
 
     <!-- ===================== HISTORIAL ===================== -->
@@ -176,20 +231,6 @@
           <input id="cat-search" type="search" placeholder="Filtrar catálogo…" autocomplete="off" aria-label="Filtrar catálogo">
         </div>
         <ul id="cat-list" class="cat-list"></ul>
-      </div>
-
-      <div class="card">
-        <h2>Servicios</h2>
-        <div id="svc-info" class="sync-info"></div>
-        <button type="button" class="btn primary big" id="btn-svc-admin" style="margin-top:12px">⚙ Configurar servicios</button>
-        <div class="row-2">
-          <button type="button" class="btn outline" id="btn-svc-export">⬇ Exportar servicios.csv</button>
-          <label class="btn outline file-btn">
-            <span>⬆ Importar servicios.csv</span>
-            <input id="svc-input" type="file" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
-          </label>
-        </div>
-        <button type="button" class="btn danger-outline hidden" id="btn-svc-reset" style="margin-top:10px">Quitar catálogo de servicios</button>
       </div>
 
       <div class="card">
@@ -269,6 +310,10 @@
       </span>
       <span>Boleta</span>
     </button>
+    <button type="button" class="nav-btn" data-view="servicios">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M10 3h4a2 2 0 0 1 2 2v1h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3V5a2 2 0 0 1 2-2zm0 3h4V5h-4v1zm1 5v2.5H8.5v2H11V18h2v-2.5h2.5v-2H13V11h-2z"/></svg>
+      <span>Servicios</span>
+    </button>
     <button type="button" class="nav-btn" data-view="historial">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M13 3a9 9 0 0 0-9 9H1l3.9 3.9L8.8 12H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8H12z"/></svg>
       <span>Historial</span>
@@ -300,27 +345,6 @@
       <input id="service-search" type="search" placeholder="Buscar por código o nombre (ej. B1, sutura)…" autocomplete="off">
     </div>
     <ul id="service-list" class="result-list dlg-list"></ul>
-  </dialog>
-
-  <dialog id="dlg-svc-admin" class="dlg dlg-wide">
-    <div class="dlg-head">
-      <div>
-        <h3>Configurar servicios</h3>
-        <small id="adm-count" class="muted"></small>
-      </div>
-      <button type="button" class="icon-btn" data-close aria-label="Cerrar">✕</button>
-    </div>
-    <button type="button" class="btn primary" id="adm-new">＋ Nuevo servicio</button>
-    <div class="search-box" style="margin-top:10px">
-      <input id="adm-search" type="search" placeholder="Buscar por código o nombre…" autocomplete="off">
-    </div>
-    <div class="chips" id="adm-filter">
-      <button type="button" class="chip active" data-f="todos">Todos</button>
-      <button type="button" class="chip" data-f="activos">Activos</button>
-      <button type="button" class="chip" data-f="inactivos">Inactivos</button>
-    </div>
-    <p class="muted adm-help">Toca un servicio para editarlo. El interruptor lo activa o desactiva.</p>
-    <ul id="adm-list" class="result-list dlg-list adm-list"></ul>
   </dialog>
 
   <dialog id="dlg-svc-edit" class="dlg dlg-wide">
@@ -389,14 +413,20 @@
   <dialog id="dlg-manual" class="dlg">
     <form id="manual-form" method="dialog">
       <div class="dlg-head">
-        <h3>Ítem manual libre</h3>
+        <h3>Agregar ítem</h3>
         <button type="button" class="icon-btn" data-close aria-label="Cerrar">✕</button>
+      </div>
+      <div class="seg" id="manual-kind" role="radiogroup" aria-label="Tipo de ítem">
+        <button type="button" class="seg-btn active" data-kind="manual">Ítem libre</button>
+        <button type="button" class="seg-btn" data-kind="lab">Examen lab.</button>
+        <button type="button" class="seg-btn" data-kind="externo">Externo</button>
       </div>
       <label>Descripción<input id="manual-desc" type="text" required autocomplete="off" placeholder="Ej. Curación de herida"></label>
       <div class="row-2">
-        <label>Precio unitario (CLP)<input id="manual-price" type="text" inputmode="numeric" required autocomplete="off" placeholder="0"></label>
+        <label id="manual-price-label">Precio unitario (CLP)<input id="manual-price" type="text" inputmode="numeric" required autocomplete="off" placeholder="0"></label>
         <label>Cantidad<input id="manual-qty" type="text" inputmode="numeric" value="1" autocomplete="off"></label>
       </div>
+      <p id="manual-hint" class="muted" style="margin:0;font-size:.85rem"></p>
       <button type="submit" class="btn primary big" value="add">Agregar a la boleta</button>
     </form>
   </dialog>

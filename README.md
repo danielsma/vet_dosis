@@ -89,6 +89,15 @@ El **único** catálogo de servicios es `servicios.csv`, que **se sube aparte** 
 - **Catálogo → Servicios → ⚙ Configurar servicios:** ver todos (activos e inactivos), editar cualquier campo, crear, activar/desactivar con un interruptor y eliminar. Muestra el margen (precio neto sin IVA − costo). Los cambios quedan en el teléfono (y en el respaldo).
 - **Exportar / Importar servicios.csv** (mismo formato de 16 columnas) y **Quitar catálogo de servicios**.
 
+## Pestaña Servicios: descuentos y recargos (v1.5)
+
+La pestaña **Servicios** tiene tres secciones: **Servicios** (subir/editar servicios.csv), **Descuentos** y **Recargos**, cada una con una tabla resumen y reglas editables.
+
+- **Descuentos:** servicios adicionales (combo: 2 → 10 %, 3 o más → 15 %, solo servicios con "aplica descuento combo"; cada servicio cuenta por mascota), más de una mascota (repetir B1/B2/B3 → B4C/B4P), packs (H1+H2+H3 → H4), teleconsulta abonable (R1 dentro de 48 h, por nombre de paciente en el historial o en la misma boleta) y descuentos predefinidos.
+- **Recargos:** horario normal / extendido (+25 %) / urgencia (+50 %) solo sobre servicios con "recibe recargo horario", con sugerencia según día y hora; zonas con monto fijo por visita; cargo mínimo por medicamento aplicado ($1.500 si cuesta menos); exámenes de laboratorio (costo + 30 %).
+- **En la Boleta**, la app detecta lo que aplica y pregunta: *"Aplica descuento por: … ¿Desea incluirlo?"*. Horario y zona se eligen con botones. Los predefinidos aparecen en el cuadro Descuento.
+- PDF, resumen, historial y Excel muestran cada descuento, recargo y abono por separado.
+
 ## Respaldo de datos
 
 Catálogo → Almacenamiento → **Respaldar datos** genera `dosis_piavet_respaldo_AAAA-MM-DD_HHMM.json` con todo (catálogo, historial, boleta, ajustes y logo). **Restaurar respaldo** lo carga en otro teléfono o en el APK, reemplazando los datos actuales.
