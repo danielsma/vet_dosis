@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3.0';
 const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
@@ -414,11 +414,97 @@ function fmtCobroQty(cantidad, unidad) {
 
 /** “Cobro: 2 frascos × $1.200” | “0.40 mL × $3.300/mL” */
 function cobroText(line) {
+  if (line.incluido) return 'Incluido en el servicio (no se cobra)';
+  if (line.aCotizar && !line.precio) return 'A cotizar';
   const suf = line.unidad === 'mL' ? '/mL' : '';
   return `${fmtCobroQty(line.cantidad, line.unidad)} × ${clp(line.precio)}${suf}`;
 }
 
 function lineSubtotal(line) { return Math.round(line.cantidad * line.precio); }
+
+/* =====================================================================
+   SERVICIOS (servicios.csv) — catálogo único de servicios
+   ===================================================================== */
+const SERVICE_COLUMNS = ['codigo', 'orden', 'categoria', 'nombre', 'descripcion_incluye', 'se_cobra_aparte',
+  'precio_con_iva', 'costo_directo_neto', 'incluye_traslado', 'tipo_cobro', 'aplica_descuento_combo',
+  'precio_desde', 'a_cotizar', 'recibe_recargo_horario', 'activo', 'notas_internas'];
+const SERVICE_REQUIRED = ['codigo', 'nombre', 'precio_con_iva', 'tipo_cobro', 'activo'];
+const SERVICE_TIPOS = ['base', 'base_mascota_adicional', 'especial_con_visita', 'especial', 'adicional', 'sedacion', 'remoto'];
+
+function parseBool(v, def = false) {
+  const t = norm(v);
+  if (['true', 'verdadero', 'si', 'sí', '1', 'x', 'yes'].includes(t)) return true;
+  if (['false', 'falso', 'no', '0', ''].includes(t)) return t === '' ? def : false;
+  return def;
+}
+
+/** Convierte servicios.csv en una lista ordenada. Lanza Error si no es válido. */
+function buildServices(text) {
+  text = String(text || '').replace(/^\uFEFF/, '');
+  const firstLine = text.split(/\r?\n/, 1)[0] || '';
+  const delim = firstLine.includes(';') ? ';' : (firstLine.includes('\t') ? '\t' : ',');
+  const rows = parseCSV(text, delim);
+  if (rows.length < 2) throw new Error('El archivo de servicios no tiene filas.');
+  const header = rows[0].map((h) => norm(h).replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, ''));
+  const missing = SERVICE_REQUIRED.filter((c) => !header.includes(c));
+  if (missing.length) throw new Error(`Faltan columnas en servicios.csv: ${missing.join(', ')}`);
+  const col = (r, c) => { const i = header.indexOf(c); return i < 0 ? '' : String(r[i] == null ? '' : r[i]).trim(); };
+  const items = [], warnings = [], seen = new Set();
+  rows.slice(1).forEach((r, k) => {
+    const fila = k + 2;
+    const codigo = col(r, 'codigo').toUpperCase();
+    if (!codigo) { warnings.push(`Fila ${fila}: sin código, se omitió.`); return; }
+    if (seen.has(codigo)) { warnings.push(`Fila ${fila}: código ${codigo} repetido, se omitió.`); return; }
+    seen.add(codigo);
+    const precioTxt = col(r, 'precio_con_iva');
+    const precio = precioTxt === '' ? null : parsePrice(precioTxt);
+    const aCotizar = parseBool(col(r, 'a_cotizar'));
+    let tipo = norm(col(r, 'tipo_cobro')).replace(/\s+/g, '_');
+    if (!SERVICE_TIPOS.includes(tipo)) { warnings.push(`${codigo}: tipo_cobro "${col(r, 'tipo_cobro')}" desconocido, se trata como "adicional".`); tipo = 'adicional'; }
+    if (precio == null && !aCotizar) warnings.push(`${codigo}: sin precio y sin "a_cotizar"; se mostrará "A cotizar".`);
+    const costo = col(r, 'costo_directo_neto');
+    items.push({
+      codigo,
+      orden: parseNum(col(r, 'orden')) != null ? parseNum(col(r, 'orden')) : 9999 + k,
+      categoria: col(r, 'categoria') || 'Otros',
+      nombre: col(r, 'nombre') || codigo,
+      incluye: col(r, 'descripcion_incluye'),
+      aparte: col(r, 'se_cobra_aparte'),
+      precio: precio != null && precio >= 0 ? precio : null,
+      costo: costo === '' ? null : parsePrice(costo),          // uso interno
+      incluyeTraslado: parseBool(col(r, 'incluye_traslado')),
+      tipo,
+      comboDesc: parseBool(col(r, 'aplica_descuento_combo')),
+      desde: parseBool(col(r, 'precio_desde')),
+      aCotizar: aCotizar || precio == null,
+      recargoHorario: parseBool(col(r, 'recibe_recargo_horario')),
+      activo: parseBool(col(r, 'activo'), true),
+      notas: col(r, 'notas_internas')                           // uso interno
+    });
+  });
+  if (!items.length) throw new Error('servicios.csv no tiene servicios válidos.');
+  items.sort((a, b) => a.orden - b.orden);
+  return { items, warnings };
+}
+
+/** "Desde $55.000", "A cotizar" o "$30.000". */
+function servicePriceLabel(s) {
+  if (!s) return '';
+  if (s.precio == null) return 'A cotizar';
+  return s.desde ? `Desde ${clp(s.precio)}` : clp(s.precio);
+}
+
+/** Sedación según peso: <10 kg → S1 · 10 a 25 kg → S2 · >25 kg → S3. */
+function sedationCodeForWeight(kg) {
+  if (!(kg > 0)) return null;
+  if (kg < 10) return 'S1';
+  if (kg <= 25) return 'S2';
+  return 'S3';
+}
+
+/** Insumos básicos ya incluidos en el precio de los servicios (nunca se cobran aparte). */
+const BASIC_SUPPLY_RE = /\b(jeringas?|agujas?|algod[oó]n|gasas?|guantes?|t[oó]rulas?)\b/i;
+function isBasicSupply(nombre) { return BASIC_SUPPLY_RE.test(String(nombre || '')); }
 
 /** Etiqueta de precio para listas. */
 function priceLabel(item) {
@@ -504,7 +590,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     round, snap, clp, parseNum, parsePrice, parseCSV, decodeBytes, buildCatalog, getRange, stepFor,
     roundAdmin, stepAdmin, computeExact, appliedFromRounded, computeBilling, cobroText, lineSubtotal,
-    fmtFixed, fmtSmart, priceLabel, nameHints, discountAmount, discountLabel, lineStockUse, fmtBytes
+    fmtFixed, fmtSmart, priceLabel, nameHints, discountAmount, buildServices, servicePriceLabel,
+    sedationCodeForWeight, isBasicSupply, discountLabel, lineStockUse, fmtBytes
   };
 }
 
@@ -632,6 +719,8 @@ if (typeof document !== 'undefined') {
     boleta: newBoleta(),
     history: [],         // boletas finalizadas (más reciente primero)
     logo: null,          // { dataUrl (JPEG), width, height } para el PDF
+    services: [],        // catálogo único de servicios (servicios.csv)
+    servMeta: null,
     calc: { itemId: null, dose: null, rounded: null, qty: 1, filter: 'todos', showResults: true },
     view: 'calc'
   };
@@ -781,7 +870,7 @@ if (typeof document !== 'undefined') {
       <div class="calc-head">
         <div>
           <h3>${esc(item.nombre)}</h3>
-          <div class="meta">${catTag(item)}<span>${esc(item.concTexto || '')}</span><span class="price">${esc(priceLabel(item))}</span>${stockTag(item, effStock(item))}${stockInfo(item)}</div>
+          <div class="meta">${catTag(item)}<span>${esc(item.concTexto || '')}</span><span class="price">${esc(priceLabel(item))}</span>${isBasicSupply(item.nombre) ? '<span class="tag tag-ok">Insumo incluido: no se cobra</span>' : ''}${stockTag(item, effStock(item))}${stockInfo(item)}</div>
         </div>
         <button type="button" class="link-btn" id="btn-change">Cambiar</button>
       </div>
@@ -989,6 +1078,10 @@ if (typeof document !== 'undefined') {
       min: b.min,
       precio: b.precio
     };
+    if (isBasicSupply(c.item.nombre)) {      // insumo básico: ya incluido en el precio del servicio
+      line.incluido = true;
+      line.precio = 0;
+    }
     state.boleta.lines.push(line);
     saveDraft();
     updateBadge(true);
@@ -1003,6 +1096,10 @@ if (typeof document !== 'undefined') {
     if (line.stepKind === 'ml') v = stepAdmin('ml', v, dir);
     else if (line.stepKind === 'half') v = Math.max(0.5, round(v + 0.5 * dir, 2));
     else v = Math.max(line.min || 1, Math.round(v) + dir);
+    if (line.max && v > line.max) {
+      toast(line.svc ? `${line.svc.codigo}: se cobra una sola vez por visita` : `Máximo ${line.max}`);
+      v = line.max;
+    }
     line.cantidad = v;
   }
 
@@ -1067,7 +1164,9 @@ if (typeof document !== 'undefined') {
         const det = [];
         if (l.aplicacion) det.push(`<div>💉 ${esc(l.aplicacion)}${l.dosisInfo ? ` <span>· ${esc(l.dosisInfo)}</span>` : ''}</div>`);
         if (l.consumo) det.push(`<div>📦 ${esc(l.consumo)}</div>`);
-        det.push(`<div>Cobro: ${esc(cobroText(l))}</div>`);
+        if (l.svc && l.svc.incluye) det.push(`<div class="svc-desc">Incluye: ${esc(l.svc.incluye)}</div>`);
+        det.push(`<div>Cobro: ${esc(cobroText(l))}${l.svc && (l.svc.desde || l.aCotizar || l.svc.precioLista == null)
+          ? ' <button type="button" class="link-btn inline" data-act="price">Editar valor</button>' : ''}</div>`);
         const it = l.itemId != null ? state.byId.get(l.itemId) : null;
         const use = lineStockUse(l, it);
         if (use > 0 && it && it.stock != null) {
@@ -1077,7 +1176,7 @@ if (typeof document !== 'undefined') {
         return `
           <li data-uid="${esc(l.uid)}">
             <div class="line-head">
-              <span class="name">${esc(l.nombre)}</span>
+              <span class="name">${l.svc ? `<span class="svc-code">${esc(l.svc.codigo)}</span>` : ''}${esc(l.nombre)}</span>
               <button type="button" class="line-remove" data-act="del" aria-label="Quitar línea">✕</button>
             </div>
             <div class="line-detail">${det.join('')}</div>
@@ -1158,29 +1257,196 @@ if (typeof document !== 'undefined') {
     return ok;
   }
 
-  /* --- Diálogo de servicios --- */
-  function renderServiceList() {
-    const q = norm($('#service-search').value);
-    const list = state.catalog.filter((it) => it.tipo === 'servicio' && (!q || norm(it.nombre).includes(q)));
-    const ul = $('#service-list');
-    if (!state.catalog.length) { ul.innerHTML = '<li class="muted" style="padding:14px 4px">Primero importa el catálogo .csv.</li>'; return; }
-    if (!list.length) { ul.innerHTML = '<li class="muted" style="padding:14px 4px">No hay servicios que coincidan.</li>'; return; }
-    ul.innerHTML = list.map((it) => `
-      <li><button type="button" class="result-item" data-id="${esc(it.id)}">
-        <span class="name">${esc(it.nombre)}</span>
-        <span class="meta"><span class="price">${clp(it.precio)}</span></span>
-      </button></li>`).join('');
+  /* --- Servicios (servicios.csv): carga --- */
+  function serviceByCode(code) { return state.services.find((s) => s.codigo === String(code || '').toUpperCase()) || null; }
+  function activeServices() { return state.services.filter((s) => s.activo); }
+
+  /** Carga el catálogo de servicios: el importado (si existe) o el incluido en la app. */
+  async function loadServices() {
+    const stored = await Store.get('services');
+    if (stored && Array.isArray(stored.items) && stored.items.length) {
+      state.services = stored.items;
+      state.servMeta = stored.meta || { fuente: 'importado' };
+      return;
+    }
+    try {
+      const res = await fetch('./servicios.csv', { cache: 'no-cache' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const r = buildServices(decodeBytes(await res.arrayBuffer()));
+      state.services = r.items;
+      state.servMeta = { fuente: 'incluido', archivo: 'servicios.csv', total: r.items.length, warnings: r.warnings };
+    } catch (e) {
+      console.error('No se pudo cargar servicios.csv', e);
+      state.services = [];
+      state.servMeta = { fuente: 'error', error: String(e.message || e) };
+    }
   }
 
-  function addServiceLine(item) {
-    const b = computeBilling(item, { kind: 'fija', qty: 1 });
-    state.boleta.lines.push({
-      uid: uid(), itemId: item.id, nombre: item.nombre, categoria: item.categoria, origen: 'servicio',
+  async function importServicesFile(file) {
+    if (!file) return;
+    try {
+      const r = buildServices(decodeBytes(await file.arrayBuffer()));
+      const meta = { fuente: 'importado', archivo: file.name, fecha: new Date().toISOString(), total: r.items.length, warnings: r.warnings };
+      await Store.set('services', { items: r.items, meta });
+      state.services = r.items; state.servMeta = meta;
+      renderServicesCard(); renderCatalogView();
+      toast(`Servicios reemplazados: ${r.items.length} (${r.items.filter((s) => s.activo).length} activos)`, 3500);
+    } catch (e) {
+      toast(e.message || 'No se pudo leer servicios.csv', 4000);
+    } finally { $('#svc-input').value = ''; }
+  }
+
+  async function resetServicesToBundled() {
+    const ok = await confirmDialog('¿Usar los servicios incluidos?',
+      'Se descartará el servicios.csv importado en este teléfono y se usará el catálogo de servicios que trae la app.', 'Sí, usar incluidos', 'Cancelar', false);
+    if (!ok) return;
+    await Store.del('services');
+    await loadServices();
+    renderServicesCard(); renderCatalogView();
+    toast('Usando el catálogo de servicios incluido');
+  }
+
+  function renderServicesCard() {
+    const el = $('#svc-info');
+    if (!el) return;
+    const m = state.servMeta || {};
+    const act = activeServices().length, tot = state.services.length;
+    if (m.fuente === 'error' || !tot) {
+      el.innerHTML = `<p class="warn-text">No se pudo cargar el catálogo de servicios${m.error ? ` (${esc(m.error)})` : ''}. Importa servicios.csv.</p>`;
+    } else {
+      el.innerHTML = `
+        <div><b>${tot}</b> servicios · <b>${act}</b> activos${tot - act ? ` · ${tot - act} inactivos` : ''}</div>
+        <div class="muted">${m.fuente === 'importado'
+          ? `Importado: ${esc(m.archivo || 'servicios.csv')}${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`
+          : 'Catálogo incluido en la app (servicios.csv)'}</div>
+        ${(m.warnings || []).length ? `<details class="warn-box"><summary>⚠ ${m.warnings.length} observaciones</summary><ul>${m.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}`;
+    }
+    $('#btn-svc-reset').classList.toggle('hidden', m.fuente !== 'importado');
+  }
+
+  /* --- Diálogo "Agregar servicio" --- */
+  function renderServiceList() {
+    const q = norm($('#service-search').value);
+    const ul = $('#service-list');
+    const peso = getPeso();
+    const sedRec = sedationCodeForWeight(peso);
+    const list = activeServices().filter((s) => !q || norm(`${s.codigo} ${s.nombre} ${s.categoria}`).includes(q));
+    if (!state.services.length) { ul.innerHTML = '<li class="muted" style="padding:14px 4px">No hay catálogo de servicios cargado.</li>'; return; }
+    if (!list.length) { ul.innerHTML = '<li class="muted" style="padding:14px 4px">No hay servicios que coincidan.</li>'; return; }
+    let cat = null;
+    ul.innerHTML = list.map((s) => {
+      const head = s.categoria !== cat ? `<li class="svc-cat">${esc(s.categoria)}</li>` : '';
+      cat = s.categoria;
+      const tags = [];
+      if (s.incluyeTraslado) tags.push('<span class="tag tag-ok">Incluye visita</span>');
+      if (s.tipo === 'remoto') tags.push('<span class="tag">Sin visita</span>');
+      if (s.tipo === 'base_mascota_adicional') tags.push('<span class="tag">2ª mascota o más</span>');
+      let off = false;
+      if (s.tipo === 'sedacion') {
+        if (sedRec === s.codigo) tags.push(`<span class="tag tag-ok">Corresponde a ${esc(fmtSmart(peso))} kg</span>`);
+        else if (sedRec) { off = true; tags.push(`<span class="tag">No corresponde a ${esc(fmtSmart(peso))} kg</span>`); }
+        else tags.push('<span class="tag tag-warn">Ingresa el peso para elegir</span>');
+      }
+      return `${head}
+        <li><button type="button" class="result-item svc-item${off ? ' svc-off' : ''}" data-code="${esc(s.codigo)}">
+          <span class="name"><span class="svc-code">${esc(s.codigo)}</span>${esc(s.nombre)}</span>
+          ${s.incluye ? `<span class="svc-desc">${esc(s.incluye)}</span>` : ''}
+          ${s.aparte ? `<span class="svc-desc svc-aparte">Se cobra aparte: ${esc(s.aparte)}</span>` : ''}
+          <span class="meta"><span class="price">${esc(servicePriceLabel(s))}</span>${tags.join('')}</span>
+        </button></li>`;
+    }).join('');
+  }
+
+  function serviceLines() { return state.boleta.lines.filter((l) => l.origen === 'servicio' && l.svc); }
+
+  function newServiceLine(s, precio) {
+    return {
+      uid: uid(), itemId: null, nombre: s.nombre, categoria: 'servicio', origen: 'servicio',
+      svc: {
+        codigo: s.codigo, tipo: s.tipo, categoria: s.categoria, incluye: s.incluye,
+        incluyeTraslado: s.incluyeTraslado, comboDesc: s.comboDesc, recargoHorario: s.recargoHorario,
+        desde: s.desde, precioLista: s.precio
+      },
+      aCotizar: s.precio == null,
       aplicacion: null, dosisInfo: null, consumo: null,
-      modo: b.modo, cantidad: b.cantidad, unidad: b.unidad, stepKind: 'int', min: 1, precio: b.precio
-    });
+      modo: 'servicio', cantidad: 1, unidad: 'unid.', stepKind: 'int', min: 1,
+      max: (s.tipo === 'base' || s.tipo === 'especial_con_visita') ? 1 : null,
+      precio: precio != null ? precio : (s.precio || 0)
+    };
+  }
+
+  /** Aplica las reglas de cobro y agrega el servicio. Devuelve true si se agregó. */
+  async function addService(code) {
+    let s = serviceByCode(code);
+    if (!s || !s.activo) { toast('Ese servicio no está activo'); return false; }
+    const lines = state.boleta.lines;
+    const svcs = serviceLines();
+    const base = svcs.find((l) => l.svc.tipo === 'base');
+    const especial = svcs.find((l) => l.svc.tipo === 'especial_con_visita');
+    const notes = [];
+
+    // Sedación según el peso del paciente
+    if (s.tipo === 'sedacion') {
+      const rec = sedationCodeForWeight(getPeso());
+      if (rec && rec !== s.codigo && serviceByCode(rec)) {
+        notes.push(`Para ${fmtSmart(getPeso())} kg corresponde ${rec}`);
+        s = serviceByCode(rec);
+      }
+    }
+
+    if (s.tipo === 'base') {
+      if (especial) { toast(`${especial.svc.codigo} ya incluye la visita: no se agrega ${s.codigo}`, 3500); return false; }
+      if (base && base.svc.codigo === s.codigo) { toast(`${s.codigo} ya está en la boleta (un servicio base por visita)`, 3000); return false; }
+      if (base) {
+        lines.splice(lines.indexOf(base), 1);
+        notes.push(`Se reemplazó ${base.svc.codigo} por ${s.codigo}`);
+      }
+    } else if (s.tipo === 'especial_con_visita') {
+      if (especial && especial.svc.codigo === s.codigo) { toast(`${s.codigo} ya está en la boleta`); return false; }
+      if (base) {
+        lines.splice(lines.indexOf(base), 1);
+        notes.push(`${s.codigo} ya incluye la visita: se quitó ${base.svc.codigo}`);
+      }
+    } else if (s.tipo === 'base_mascota_adicional') {
+      if (!base && !especial) notes.push(`Recuerda: ${s.codigo} es para la 2ª mascota; la 1ª lleva B1 o B3`);
+    } else if (s.tipo === 'adicional' || s.tipo === 'sedacion') {
+      if (!base && !especial && !svcs.some((l) => l.svc.tipo === 'base_mascota_adicional')) notes.push(`${s.codigo} se suma a una visita (B1, B2 o B3)`);
+    }
+
+    let precio = null;
+    if (s.precio == null || s.desde) {
+      precio = await askPrice(s, s.precio);
+      if (precio === undefined) return false;          // canceló
+    }
+    lines.push(newServiceLine(s, precio));
     saveDraft(); renderBoleta(); updateBadge(true);
-    toast(`Agregado: ${item.nombre}`);
+    toast([`Agregado: ${s.codigo} · ${s.nombre}`, ...notes].join(' · '), notes.length ? 4500 : 2200);
+    return true;
+  }
+
+  /* --- Valor para servicios "Desde" o "A cotizar" --- */
+  let priceResolve = null;
+  function askPrice(s, current) {
+    return new Promise((resolve) => {
+      priceResolve = resolve;
+      $('#price-title').textContent = `${s.codigo} · ${s.nombre}`;
+      $('#price-hint').textContent = s.precio == null
+        ? 'Servicio a cotizar. Ingresa el valor acordado o déjalo en blanco para mostrar "A cotizar".'
+        : `Precio desde ${clp(s.precio)}. Ajusta el valor según el caso.`;
+      $('#price-input').value = current != null ? String(current) : '';
+      $('#dlg-price').returnValue = '';
+      $('#dlg-price').showModal();
+      setTimeout(() => $('#price-input').focus(), 50);
+    });
+  }
+
+  async function editLinePrice(line) {
+    const s = serviceByCode(line.svc.codigo) || { codigo: line.svc.codigo, nombre: line.nombre, precio: line.svc.precioLista, desde: line.svc.desde };
+    const v = await askPrice(s, line.precio || null);
+    if (v === undefined) return;
+    line.precio = v != null ? v : 0;
+    line.aCotizar = v == null;
+    saveDraft(); renderBoleta();
   }
 
   /* ================= STOCK LOCAL ================= */
@@ -1525,6 +1791,8 @@ if (typeof document !== 'undefined') {
       const det = [];
       if (l.aplicacion) det.push(l.aplicacion + (l.dosisInfo ? ` · ${l.dosisInfo}` : ''));
       if (l.consumo) det.push(l.consumo);
+      if (l.svc && l.svc.incluye) det.push(`Incluye: ${l.svc.incluye}`);
+      if (l.incluido) det.push('Insumo incluido en el servicio (no se cobra)');
       const detL = det.flatMap((t) => P.wrap(t, cols.descW, 8));
       const rowH = 12 + nameL.length * 13 + detL.length * 10.5 + 2;
       if (y + rowH > H - 110) { pageHeader(false); tableHead(); }
@@ -1533,8 +1801,9 @@ if (typeof document !== 'undefined') {
       nameL.forEach((t) => { P.text(M + 8, yy, t, { size: 10, bold: true, color: C.text }); yy += 13; });
       detL.forEach((t) => { P.text(M + 8, yy - 1, t, { size: 8, color: C.muted }); yy += 10.5; });
       P.text(cols.cant, y + 17, fmtCobroQty(l.cantidad, l.unidad), { size: 10, align: 'right', color: C.text });
-      P.text(cols.unit, y + 17, clp(l.precio) + (l.unidad === 'mL' ? '/mL' : ''), { size: 10, align: 'right', color: C.text });
-      P.text(cols.sub, y + 17, clp(lineSubtotal(l)), { size: 10, bold: true, align: 'right', color: C.text });
+      const cotizar = l.aCotizar && !l.precio;
+      P.text(cols.unit, y + 17, cotizar ? 'A cotizar' : l.incluido ? 'Incluido' : clp(l.precio) + (l.unidad === 'mL' ? '/mL' : ''), { size: 10, align: 'right', color: C.text });
+      P.text(cols.sub, y + 17, cotizar ? 'A cotizar' : clp(lineSubtotal(l)), { size: 10, bold: true, align: 'right', color: C.text });
       y += rowH;
       P.line(M, y, R, y, { color: C.line, width: 0.5 });
     });
@@ -1617,14 +1886,14 @@ if (typeof document !== 'undefined') {
       name: 'Detalle',
       columns: [
         { header: 'N° boleta', width: 9, type: 'int' }, { header: 'Fecha', width: 17, type: 'date' },
-        { header: 'Paciente', width: 16 }, { header: 'ID ítem', width: 8, type: 'int' }, { header: 'Ítem', width: 34 },
+        { header: 'Paciente', width: 16 }, { header: 'Código servicio', width: 9 }, { header: 'ID ítem', width: 8, type: 'int' }, { header: 'Ítem', width: 34 },
         { header: 'Categoría', width: 14 }, { header: 'Aplicación', width: 30 }, { header: 'Dosis', width: 24 },
         { header: 'Cantidad cobrada', width: 10, type: 'num' }, { header: 'Unidad', width: 8 },
         { header: 'Precio unitario', width: 13, type: 'clp' }, { header: 'Subtotal', width: 12, type: 'clp' },
         { header: 'Stock descontado', width: 11, type: 'num' }
       ],
-      rows: recs.flatMap((r) => r.lines.map((l) => [r.numero, r.fecha, (r.header || {}).paciente, l.itemId, l.nombre,
-        l.categoria, (l.aplicacion || '').replace(/^Aplicar /, ''), l.dosisInfo, l.cantidad, l.unidad, l.precio,
+      rows: recs.flatMap((r) => r.lines.map((l) => [r.numero, r.fecha, (r.header || {}).paciente, l.svc ? l.svc.codigo : '', l.itemId, l.nombre,
+        l.svc ? `Servicio · ${l.svc.categoria}` : l.incluido ? `${l.categoria} (insumo incluido)` : l.categoria, (l.aplicacion || '').replace(/^Aplicar /, ''), l.dosisInfo, l.cantidad, l.unidad, l.precio,
         lineSubtotal(l), l.stockUse || 0]))
     };
     const u = usedMaps();
@@ -1651,7 +1920,7 @@ if (typeof document !== 'undefined') {
   }
 
   /* ================= RESPALDO / RESTAURACIÓN ================= */
-  const BACKUP_KEYS = ['catalog', 'meta', 'draft', 'settings', 'history', 'logo'];
+  const BACKUP_KEYS = ['catalog', 'meta', 'draft', 'settings', 'history', 'logo', 'services'];
 
   async function backupData() {
     const now = new Date();
@@ -1659,7 +1928,8 @@ if (typeof document !== 'undefined') {
       app: 'vetdosis', formato: 1, version: APP_VERSION, fecha: now.toISOString(),
       data: {
         catalog: state.catalog, meta: state.meta, draft: state.boleta,
-        settings: { ...state.settings, lastBackup: now.toISOString() }, history: state.history, logo: state.logo
+        settings: { ...state.settings, lastBackup: now.toISOString() }, history: state.history, logo: state.logo,
+        services: state.servMeta && state.servMeta.fuente === 'importado' ? { items: state.services, meta: state.servMeta } : null
       }
     };
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
@@ -1742,6 +2012,8 @@ if (typeof document !== 'undefined') {
         ['Catálogo', jsonBytes(state.catalog) + jsonBytes(state.meta), `${state.catalog.length} ítems`],
         ['Historial de boletas', jsonBytes(state.history), `${state.history.length} ${plural(state.history.length, 'boleta', 'boletas')}`],
         ['Boleta en curso', jsonBytes(state.boleta), `${state.boleta.lines.length} ítems`],
+        ['Servicios', state.servMeta && state.servMeta.fuente === 'importado' ? jsonBytes(state.services) : 0,
+          `${state.services.length} · ${state.servMeta && state.servMeta.fuente === 'importado' ? 'importados' : 'incluidos en la app'}`],
         ['Ajustes', jsonBytes(state.settings), ''],
         ['Logo', state.logo ? jsonBytes(state.logo) : 0, state.logo ? `${state.logo.width}×${state.logo.height} px` : 'sin logo']
       ];
@@ -1808,8 +2080,9 @@ if (typeof document !== 'undefined') {
     const theme = state.settings.theme;
     if (all) await Store.wipeAll();
     if (opts.catalog) {
-      if (!all) { await Store.del('catalog'); await Store.del('meta'); }
+      if (!all) { await Store.del('catalog'); await Store.del('meta'); await Store.del('services'); }
       state.catalog = []; state.byId = new Map(); state.meta = null; state.calc.itemId = null;
+      await loadServices();
     }
     if (opts.history) { if (!all) await Store.del('history'); state.history = []; histOpen.clear(); }
     if (opts.draft) { if (!all) await Store.del('draft'); state.boleta = newBoleta(); }
@@ -1842,7 +2115,7 @@ if (typeof document !== 'undefined') {
           <div><b>${c.medicamento || 0}</b><span>Medicam.</span></div>
           <div><b>${c.vacuna || 0}</b><span>Vacunas</span></div>
           <div><b>${c.antiparasitario || 0}</b><span>Antiparas.</span></div>
-          <div><b>${c.servicio || 0}</b><span>Servicios</span></div>
+          <div><b>${activeServices().length}</b><span>Servicios</span></div>
         </div>`;
     }
     const w = (m && m.warnings) || [];
@@ -1850,6 +2123,7 @@ if (typeof document !== 'undefined') {
       <details class="warn-box"><summary>⚠ ${w.length} ${plural(w.length, 'observación', 'observaciones')} en la última importación</summary>
         <ul>${w.slice(0, 50).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : '';
     renderStockLocal();
+    renderServicesCard();
     renderCatList();
     renderClinic();
     renderLogo();
@@ -1892,7 +2166,7 @@ if (typeof document !== 'undefined') {
     try {
       const buf = await file.arrayBuffer();
       const text = decodeBytes(buf);
-      const { items, warnings, counts } = buildCatalog(text);
+      let { items, warnings, counts } = buildCatalog(text);
       const meta = { fecha: new Date().toISOString(), archivo: file.name, counts, total: items.length, warnings };
       // ¿Mantener los descuentos de stock locales o empezar desde el stock del nuevo CSV?
       const pend = usedMaps().hist.size;
@@ -1903,6 +2177,13 @@ if (typeof document !== 'undefined') {
           'Sí, reiniciar', 'No, mantener', false);
       }
       meta.stockSince = reset ? meta.fecha : stockSince();
+      // Los servicios del CSV de productos ya no se usan: el único catálogo de servicios es servicios.csv
+      const ignored = items.filter((it) => it.tipo === 'servicio').length;
+      items = items.filter((it) => it.tipo !== 'servicio');
+      if (ignored) {
+        meta.warnings = [...(meta.warnings || []), `Se ignoraron ${ignored} servicios del CSV de productos: los servicios se toman solo de servicios.csv.`];
+        meta.total = items.length;
+      }
       state.catalog = items;
       state.byId = new Map(items.map((it) => [it.id, it]));
       state.meta = meta;
@@ -1913,7 +2194,7 @@ if (typeof document !== 'undefined') {
       renderCatalogView();
       renderResults();
       renderCalcPanel();
-      const msg = `Catálogo actualizado: ${counts.medicamento} medicamentos, ${counts.vacuna} vacunas, ${counts.antiparasitario} antiparasitarios, ${counts.servicio} servicios`;
+      const msg = `Catálogo actualizado: ${counts.medicamento} medicamentos, ${counts.vacuna} vacunas, ${counts.antiparasitario} antiparasitarios${counts.servicio ? ` (${counts.servicio} ${counts.servicio === 1 ? 'servicio ignorado' : 'servicios ignorados'}: se usa servicios.csv)` : ''}`;
       $('#import-warnings').insertAdjacentHTML('afterbegin', `<div class="ok-box">✔ ${esc(msg)}</div>`);
       toast(msg, 4000);
     } catch (e) {
@@ -2107,6 +2388,7 @@ if (typeof document !== 'undefined') {
       const line = state.boleta.lines.find((l) => l.uid === li.dataset.uid);
       if (!line) return;
       const act = btn.dataset.act;
+      if (act === 'price') { editLinePrice(line); return; }
       if (act === 'del') state.boleta.lines = state.boleta.lines.filter((l) => l !== line);
       else lineStep(line, act === 'plus' ? 1 : -1);
       saveDraft(); renderBoleta();
@@ -2118,11 +2400,29 @@ if (typeof document !== 'undefined') {
     });
     $('#service-search').addEventListener('input', renderServiceList);
     $('#service-list').addEventListener('click', (e) => {
-      const b = e.target.closest('.result-item');
+      const b = e.target.closest('.result-item[data-code]');
       if (!b) return;
-      const item = state.byId.get(Number(b.dataset.id));
-      if (item) { addServiceLine(item); $('#dlg-service').close(); }
+      $('#dlg-service').close();
+      addService(b.dataset.code);
     });
+
+    // Valor para servicios "Desde" / "A cotizar"
+    $('#price-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const txt = $('#price-input').value.trim();
+      const v = txt === '' ? null : parsePrice(txt);
+      if (txt !== '' && (v == null || v < 0)) { toast('Ingresa un valor válido'); return; }
+      const r = priceResolve; priceResolve = null;
+      $('#dlg-price').close();
+      if (r) r(v);
+    });
+    $('#dlg-price').addEventListener('close', () => {
+      if (priceResolve) { const r = priceResolve; priceResolve = null; r(undefined); }
+    });
+
+    // Catálogo de servicios
+    $('#svc-input').addEventListener('change', (e) => importServicesFile(e.target.files && e.target.files[0]));
+    $('#btn-svc-reset').addEventListener('click', resetServicesToBundled);
 
     $('#btn-add-manual').addEventListener('click', () => {
       $('#manual-form').reset(); $('#manual-qty').value = '1';
@@ -2339,7 +2639,7 @@ if (typeof document !== 'undefined') {
       if (Array.isArray(history)) state.history = history;
       var migrated = false;
       if (Array.isArray(catalog)) {
-        state.catalog = catalog;
+        state.catalog = catalog.filter((it) => it.tipo !== 'servicio');
         state.byId = new Map(catalog.map((it) => [it.id, it]));
       }
       if (meta) state.meta = meta;
@@ -2356,6 +2656,7 @@ if (typeof document !== 'undefined') {
       }
       if (migrated) saveDraft(true);
     } catch (e) { console.error('Error cargando datos guardados', e); }
+    await loadServices();
 
     applyTheme();
     renderNet();

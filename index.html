@@ -179,6 +179,18 @@
       </div>
 
       <div class="card">
+        <h2>Servicios</h2>
+        <div id="svc-info" class="sync-info"></div>
+        <div class="row-2">
+          <label class="btn outline file-btn">
+            <span>⬆ Reemplazar con servicios.csv</span>
+            <input id="svc-input" type="file" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
+          </label>
+          <button type="button" class="btn outline hidden" id="btn-svc-reset">Usar servicios incluidos</button>
+        </div>
+      </div>
+
+      <div class="card">
         <h2>Datos para la boleta (PDF)</h2>
         <div class="form-grid">
           <label class="full">Clínica / profesional<input data-clinic="nombre" type="text" autocomplete="off" placeholder="Ej. Dra. Pía Farah · Veterinaria a domicilio"></label>
@@ -283,9 +295,22 @@
       <button type="button" class="icon-btn" data-close aria-label="Cerrar">✕</button>
     </div>
     <div class="search-box">
-      <input id="service-search" type="search" placeholder="Buscar servicio…" autocomplete="off">
+      <input id="service-search" type="search" placeholder="Buscar por código o nombre (ej. B1, sutura)…" autocomplete="off">
     </div>
     <ul id="service-list" class="result-list dlg-list"></ul>
+  </dialog>
+
+  <dialog id="dlg-price" class="dlg">
+    <form id="price-form" method="dialog">
+      <div class="dlg-head">
+        <h3>Valor del servicio</h3>
+        <button type="button" class="icon-btn" data-close aria-label="Cerrar">✕</button>
+      </div>
+      <p id="price-title" style="margin:0;font-weight:700"></p>
+      <p id="price-hint" class="muted" style="margin:0"></p>
+      <label>Valor con IVA (CLP)<input id="price-input" type="text" inputmode="numeric" autocomplete="off" placeholder="A cotizar"></label>
+      <button type="submit" class="btn primary big">Aceptar</button>
+    </form>
   </dialog>
 
   <dialog id="dlg-manual" class="dlg">
