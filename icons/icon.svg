@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#0f766e"/>
+  <rect width="512" height="512" rx="112" fill="#4f5e35"/>
   <g fill="#ffffff">
     <ellipse cx="160" cy="210" rx="40" ry="52" transform="rotate(-18 160 210)"/>
     <ellipse cx="226" cy="150" rx="40" ry="54" transform="rotate(-6 226 150)"/>
@@ -7,7 +7,7 @@
     <ellipse cx="364" cy="210" rx="40" ry="52" transform="rotate(18 364 210)"/>
     <path d="M262 250c-62 0-118 62-118 118 0 38 28 56 58 56 24 0 38-12 60-12s36 12 60 12c30 0 58-18 58-56 0-56-56-118-118-118z"/>
   </g>
-  <g fill="#0f766e">
+  <g fill="#4f5e35">
     <rect x="248" y="310" width="28" height="92" rx="6"/>
     <rect x="216" y="342" width="92" height="28" rx="6"/>
   </g>

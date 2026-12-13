@@ -3,16 +3,19 @@
 App móvil (PWA) **100% offline** para clínica veterinaria a domicilio:
 
 1. **Calculadora de dosis** para perros y gatos (mL, gotas, tabletas, mg y dosis fija), con resultado exacto y redondeado práctico.
-2. **Boleta / cotización temporal**, con las reglas de cobro `por_ml`, `por_frasco` y `por_unidad` en pesos chilenos (CLP).
+2. **Boleta / cotización**, con las reglas de cobro `por_ml`, `por_frasco` y `por_unidad` en pesos chilenos (CLP), descuento en % o monto, y PDF descargable.
+3. **Historial de boletas** guardado en el teléfono, con búsqueda, filtro por fechas, eliminación de boletas erróneas y exportación a Excel (.xlsx).
+4. **Stock local**: cada boleta guardada descuenta stock de forma temporal (sin tocar el CSV) hasta que subas los datos a tu base de datos real.
 
 Sin dependencias externas, sin build y sin servidor. El catálogo se importa desde un `.csv` y queda guardado en el teléfono (IndexedDB, con respaldo en localStorage).
 
 ## Archivos
 
 ```
-index.html        Interfaz (3 pestañas)
+index.html        Interfaz (4 pestañas: Calculadora, Boleta, Historial, Catálogo)
 styles.css        Estilos mobile-first, tema claro/oscuro
-app.js            Lógica: CSV, cálculo clínico, cobro, boleta y persistencia
+app.js            Lógica: CSV, cálculo clínico, cobro, boleta, historial, stock y persistencia
+docs.js           Generadores offline de PDF (boleta) y Excel .xlsx (historial), sin librerías
 manifest.json     Configuración PWA (start_url y scope "./")
 sw.js             Service Worker cache-first
 icons/            Íconos locales (SVG + PNG)
@@ -63,6 +66,18 @@ Cada importación **reemplaza** el catálogo anterior. Las filas con problemas s
 - **por_frasco:** `ceil(mL ÷ volumen_envase_ml)` envases completos × precio.
 - **por_unidad:** unidades (o tabletas) × precio.
 - El stock bajo (≤ 2) o en 0 se muestra como etiqueta informativa. Nunca bloquea el cálculo ni la boleta.
+
+## Novedades v1.1
+
+- **Peso una sola vez:** la especie y el peso se ingresan solo en la barra del paciente (Calculadora). La boleta los muestra y enlaza para editarlos. Al finalizar o limpiar una boleta, el peso queda en blanco para el siguiente paciente.
+- **Descuento:** en % (atajos 5/10/15/20 %) o monto fijo en CLP, con motivo opcional. Nunca supera el subtotal.
+- **Finalizar y guardar:** asigna un número correlativo (N° 0001, 0002…), guarda la boleta en el Historial y ofrece descargar el PDF o copiar el resumen.
+- **PDF:** comprobante A4 con datos de la clínica (se configuran en Catálogo → *Datos para la boleta*). También se puede bajar un PDF de *cotización* sin guardar. Dice "Documento no válido como boleta tributaria (SII)".
+- **Historial:** búsqueda, rango de fechas, totales, PDF/copiar por boleta y **Eliminar** (con confirmación; devuelve el stock descontado).
+- **Excel:** descarga del historial filtrado con 3 hojas: *Boletas*, *Detalle* (una fila por ítem) y *Stock* (stock CSV, descontado y stock local), lista para cargar en la base de datos real.
+- **Stock local:** `stock_actual` del CSV menos lo usado en boletas guardadas y en la boleta en curso. Unidades: frascos/unidades/tabletas cobradas; para `por_ml` se descuenta la fracción de envase (mL ÷ `volumen_envase_ml`). Al importar un CSV nuevo la app pregunta si reiniciar los descuentos; también hay un botón *Reiniciar descuentos*.
+- **Almacenamiento:** espacio usado vs. disponible, tamaño de catálogo, historial, boleta, respaldo localStorage y caché offline. Botones para **borrar la caché offline** y **eliminar la base de datos** (eligiendo qué borrar, con respaldo Excel previo y confirmación escribiendo ELIMINAR).
+- **Colores** oliva y crema.
 
 ## Actualizar la app
 

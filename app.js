@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 
 /* =====================================================================
    1. UTILIDADES
@@ -429,12 +429,52 @@ function priceLabel(item) {
   return `${p}/unid.`;
 }
 
-/** Etiqueta informativa de stock (nunca bloquea). */
-function stockTag(item) {
+/** Etiqueta informativa de stock (nunca bloquea). `eff` = stock local ya descontado. */
+function stockTag(item, eff) {
   if (item.tipo === 'servicio' || item.stock == null) return '';
-  if (item.stock <= 0) return '<span class="tag tag-danger">Stock 0 en último CSV</span>';
-  if (item.stock <= 2) return `<span class="tag tag-warn">Stock bajo (${fmtSmart(item.stock)})</span>`;
+  const s = eff != null ? eff : item.stock;
+  if (s <= 0) return `<span class="tag tag-danger">Sin stock${eff != null && eff !== item.stock ? ' (local)' : ''}</span>`;
+  if (s <= 2) return `<span class="tag tag-warn">Stock bajo (${fmtSmart(s, 2)})</span>`;
   return '';
+}
+
+/** Monto de descuento en CLP (nunca negativo ni mayor al subtotal). */
+function discountAmount(subtotal, desc) {
+  if (!desc || !(desc.valor > 0) || !(subtotal > 0)) return 0;
+  const v = desc.tipo === 'monto' ? Math.round(desc.valor) : Math.round(subtotal * Math.min(100, desc.valor) / 100);
+  return Math.max(0, Math.min(subtotal, v));
+}
+
+/** Texto corto del descuento: "10%" o "$5.000". */
+function discountLabel(desc) {
+  if (!desc || !(desc.valor > 0)) return '';
+  return desc.tipo === 'monto' ? clp(desc.valor) : `${fmtSmart(desc.valor, 2)}%`;
+}
+
+/**
+ * Unidades de stock que consume una línea de boleta.
+ * por_ml: mL ÷ volumen del envase (fracción de frasco) si se conoce; si no, mL.
+ * por_frasco / por_unidad / tabletas / dosis fija: la cantidad cobrada.
+ * Servicios e ítems manuales no consumen stock.
+ */
+function lineStockUse(line, item) {
+  if (!line || line.itemId == null || !item || item.tipo === 'servicio') return 0;
+  if (line.origen === 'servicio' || line.origen === 'manual') return 0;
+  const q = Number(line.cantidad) || 0;
+  if (line.unidad === 'mL') return item.vol > 0 ? round(q / item.vol, 4) : q;
+  return q;
+}
+
+/** Número de boleta con ceros: 7 → "0007". */
+function fmtNum(n) { return String(n == null ? '' : n).padStart(4, '0'); }
+
+/** Tamaño legible: 1536 → "1.5 KB". */
+function fmtBytes(b) {
+  if (!(b >= 0)) return '—';
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${round(b / 1024, 1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${round(b / 1048576, 1)} MB`;
+  return `${round(b / 1073741824, 2)} GB`;
 }
 
 const CAT_LABEL = { medicamento: 'Medicamento', vacuna: 'Vacuna', antiparasitario: 'Antiparasitario', servicio: 'Servicio' };
@@ -463,7 +503,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     round, snap, clp, parseNum, parsePrice, parseCSV, decodeBytes, buildCatalog, getRange, stepFor,
     roundAdmin, stepAdmin, computeExact, appliedFromRounded, computeBilling, cobroText, lineSubtotal,
-    fmtFixed, fmtSmart, priceLabel, nameHints
+    fmtFixed, fmtSmart, priceLabel, nameHints, discountAmount, discountLabel, lineStockUse, fmtBytes
   };
 }
 
@@ -533,7 +573,40 @@ const Store = (() => {
     return ok || lsOk;
   }
 
-  return { get, set, mode: () => (idbBroken ? 'localStorage' : 'IndexedDB') };
+  async function del(key) {
+    if (!idbBroken) {
+      try {
+        const db = await open();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE, 'readwrite');
+          tx.objectStore(STORE).delete(key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) { console.warn('No se pudo borrar de IndexedDB', e); }
+    }
+    try { localStorage.removeItem(LS_PREFIX + key); } catch (e) { /* ignorar */ }
+  }
+
+  /** Borra la base completa (IndexedDB + respaldo localStorage). */
+  async function wipeAll() {
+    try {
+      if (dbPromise) { const db = await dbPromise; db.close(); }
+    } catch (e) { /* ignorar */ }
+    dbPromise = null;
+    await new Promise((resolve) => {
+      try {
+        const r = indexedDB.deleteDatabase(DB_NAME);
+        r.onsuccess = r.onerror = r.onblocked = () => resolve();
+      } catch (e) { resolve(); }
+    });
+    try {
+      Object.keys(localStorage).filter((k) => k.startsWith(LS_PREFIX)).forEach((k) => localStorage.removeItem(k));
+    } catch (e) { /* ignorar */ }
+    idbBroken = false;
+  }
+
+  return { get, set, del, wipeAll, mode: () => (idbBroken ? 'localStorage' : 'IndexedDB') };
 })();
 
 /* =====================================================================
@@ -545,7 +618,8 @@ if (typeof document !== 'undefined') {
 
   const newBoleta = () => ({
     creada: new Date().toISOString(),
-    header: { paciente: '', especie: '', peso: '', tutor: '', notas: '' },
+    header: { paciente: '', tutor: '', notas: '' },
+    descuento: { tipo: 'pct', valor: 0, motivo: '' },
     lines: []
   });
 
@@ -553,8 +627,9 @@ if (typeof document !== 'undefined') {
     catalog: [],
     byId: new Map(),
     meta: null,          // { fecha, archivo, counts, total, warnings }
-    settings: { especie: 'perro', peso: '', theme: 'auto' },
+    settings: { especie: 'perro', peso: '', theme: 'auto', nextNum: 1, clinic: { nombre: '', rut: '', telefono: '', direccion: '' } },
     boleta: newBoleta(),
+    history: [],         // boletas finalizadas (más reciente primero)
     calc: { itemId: null, dose: null, rounded: null, qty: 1, filter: 'todos', showResults: true },
     view: 'calc'
   };
@@ -563,9 +638,12 @@ if (typeof document !== 'undefined') {
   let saveTimer = null;
   function saveDraft(now) {
     clearTimeout(saveTimer);
+    if (typeof invalidateStock === 'function') invalidateStock();
     const run = () => { Store.set('draft', state.boleta); Store.set('settings', state.settings); };
     if (now) run(); else saveTimer = setTimeout(run, 250);
   }
+
+  function saveHistory() { return Store.set('history', state.history); }
 
   /* ---------------- Toast ---------------- */
   let toastTimer = null;
@@ -579,11 +657,13 @@ if (typeof document !== 'undefined') {
   }
 
   /* ---------------- Confirmación ---------------- */
-  function confirmDialog(title, msg, okText = 'Aceptar') {
+  function confirmDialog(title, msg, okText = 'Aceptar', cancelText = 'Cancelar', danger = true) {
     const dlg = $('#dlg-confirm');
     $('#confirm-title').textContent = title;
     $('#confirm-msg').textContent = msg;
     $('#confirm-ok').textContent = okText;
+    $('#confirm-cancel').textContent = cancelText;
+    $('#confirm-ok').className = 'btn ' + (danger ? 'danger' : 'primary');
     return new Promise((resolve) => {
       const onClose = () => { dlg.removeEventListener('close', onClose); resolve(dlg.returnValue === 'ok'); };
       dlg.addEventListener('close', onClose);
@@ -600,7 +680,7 @@ if (typeof document !== 'undefined') {
     $$('#theme-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.themeOpt === t));
     const dark = t === 'dark' || (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
     const meta = $('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#122024' : '#0f766e');
+    if (meta) meta.setAttribute('content', dark ? '#10150e' : '#1f2a1b');
   }
 
   /* ---------------- Navegación ---------------- */
@@ -610,6 +690,7 @@ if (typeof document !== 'undefined') {
     $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
     window.scrollTo({ top: 0 });
     if (v === 'boleta') renderBoleta();
+    if (v === 'historial') renderHistory();
     if (v === 'catalogo') renderCatalogView();
   }
 
@@ -656,7 +737,7 @@ if (typeof document !== 'undefined') {
     ul.innerHTML = list.map((it) => `
       <li><button type="button" class="result-item" data-id="${esc(it.id)}">
         <span class="name">${esc(it.nombre)}</span>
-        <span class="meta">${catTag(it)}<span>${esc(it.concTexto || '')}</span><span class="price">${esc(priceLabel(it))}</span>${stockTag(it)}</span>
+        <span class="meta">${catTag(it)}<span>${esc(it.concTexto || '')}</span><span class="price">${esc(priceLabel(it))}</span>${stockTag(it, effStock(it))}</span>
       </button></li>`).join('');
   }
 
@@ -697,7 +778,7 @@ if (typeof document !== 'undefined') {
       <div class="calc-head">
         <div>
           <h3>${esc(item.nombre)}</h3>
-          <div class="meta">${catTag(item)}<span>${esc(item.concTexto || '')}</span><span class="price">${esc(priceLabel(item))}</span>${stockTag(item)}</div>
+          <div class="meta">${catTag(item)}<span>${esc(item.concTexto || '')}</span><span class="price">${esc(priceLabel(item))}</span>${stockTag(item, effStock(item))}${stockInfo(item)}</div>
         </div>
         <button type="button" class="link-btn" id="btn-change">Cambiar</button>
       </div>
@@ -906,12 +987,9 @@ if (typeof document !== 'undefined') {
       precio: b.precio
     };
     state.boleta.lines.push(line);
-    // Autocompletar cabecera si está vacía
-    const h = state.boleta.header;
-    if (!h.especie) h.especie = esp;
-    if (!h.peso && c.peso) h.peso = String(c.peso);
     saveDraft();
     updateBadge(true);
+    renderCalcPanel(); // refresca el stock local mostrado
     toast(`Agregado: ${c.item.nombre} · ${clp(lineSubtotal(line))}`);
   }
 
@@ -925,11 +1003,53 @@ if (typeof document !== 'undefined') {
     line.cantidad = v;
   }
 
-  function boletaTotal() { return state.boleta.lines.reduce((s, l) => s + lineSubtotal(l), 0); }
+  function boletaSubtotal(b = state.boleta) { return b.lines.reduce((s, l) => s + lineSubtotal(l), 0); }
+  function boletaDiscount(b = state.boleta) { return discountAmount(boletaSubtotal(b), b.descuento); }
+  function boletaTotal(b = state.boleta) { return boletaSubtotal(b) - boletaDiscount(b); }
+
+  function especieLabel() { return state.settings.especie === 'gato' ? 'Gato' : 'Perro'; }
 
   function renderBoletaHeader() {
     const h = state.boleta.header;
     $$('[data-h]').forEach((el) => { if (document.activeElement !== el) el.value = h[el.dataset.h] || ''; });
+    // Especie y peso se ingresan una sola vez (barra del paciente de la Calculadora)
+    const peso = getPeso();
+    const icon = state.settings.especie === 'gato' ? '🐱' : '🐶';
+    $('#patient-chip').innerHTML = `
+      <span>${icon} <b>${especieLabel()}</b> · ${peso ? `<b>${esc(fmtSmart(peso))} kg</b>` : '<span class="muted">peso sin ingresar</span>'}</span>
+      <button type="button" class="link-btn" data-goto="calc">Editar en Calculadora</button>`;
+  }
+
+  function renderDiscount() {
+    const d = state.boleta.descuento || (state.boleta.descuento = { tipo: 'pct', valor: 0, motivo: '' });
+    $$('#disc-type .seg-btn').forEach((b) => {
+      const on = b.dataset.disc === d.tipo;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    $('#disc-prefix').textContent = d.tipo === 'monto' ? '$' : '%';
+    const inp = $('#disc-value');
+    if (document.activeElement !== inp) inp.value = d.valor > 0 ? String(d.valor) : '';
+    const mot = $('#disc-motivo');
+    if (document.activeElement !== mot) mot.value = d.motivo || '';
+    $$('#disc-quick .chip').forEach((c) => {
+      const q = Number(c.dataset.quick);
+      c.classList.toggle('active', q === 0 ? !(d.valor > 0) : (d.tipo === 'pct' && d.valor === q));
+    });
+    const sub = boletaSubtotal();
+    const amt = boletaDiscount();
+    const over = d.tipo === 'pct' ? d.valor > 100 : d.valor > sub && sub > 0;
+    $('#discount-info').textContent = amt > 0 ? `− ${clp(amt)}` : '';
+    $('#discount-card').classList.toggle('has-disc', amt > 0);
+    inp.closest('.disc-field').classList.toggle('invalid', !!over);
+  }
+
+  function renderTotals() {
+    const sub = boletaSubtotal();
+    const amt = boletaDiscount();
+    $('#total').textContent = clp(sub - amt);
+    $('#total-detail').textContent = amt > 0 ? `Subtotal ${clp(sub)} · Desc. ${discountLabel(state.boleta.descuento)} −${clp(amt)}` : '';
+    $('#btn-finalize').disabled = state.boleta.lines.length === 0;
   }
 
   function renderBoleta() {
@@ -945,6 +1065,12 @@ if (typeof document !== 'undefined') {
         if (l.aplicacion) det.push(`<div>💉 ${esc(l.aplicacion)}${l.dosisInfo ? ` <span>· ${esc(l.dosisInfo)}</span>` : ''}</div>`);
         if (l.consumo) det.push(`<div>📦 ${esc(l.consumo)}</div>`);
         det.push(`<div>Cobro: ${esc(cobroText(l))}</div>`);
+        const it = l.itemId != null ? state.byId.get(l.itemId) : null;
+        const use = lineStockUse(l, it);
+        if (use > 0 && it && it.stock != null) {
+          const eff = effStock(it);
+          det.push(`<div class="stock-use${eff < 0 ? ' neg' : ''}">Stock: −${esc(fmtSmart(use, 2))} → quedan ${esc(fmtSmart(eff, 2))}</div>`);
+        }
         return `
           <li data-uid="${esc(l.uid)}">
             <div class="line-head">
@@ -963,30 +1089,55 @@ if (typeof document !== 'undefined') {
           </li>`;
       }).join('');
     }
-    $('#total').textContent = clp(boletaTotal());
+    renderDiscount();
+    renderTotals();
     updateBadge(false);
   }
 
-  function buildSummary() {
+  /** Convierte la boleta en curso en un registro con la misma forma que el historial. */
+  function draftRecord() {
     const b = state.boleta;
-    const h = b.header;
+    const sub = boletaSubtotal(b);
+    const desc = { ...(b.descuento || { tipo: 'pct', valor: 0, motivo: '' }) };
+    const descMonto = discountAmount(sub, desc);
+    const peso = getPeso();
+    return {
+      id: null,
+      numero: null,
+      fecha: new Date().toISOString(),
+      header: { ...b.header, especie: especieLabel(), peso: peso ? String(fmtSmart(peso)) : '' },
+      lines: b.lines.map((l) => ({ ...l, stockUse: lineStockUse(l, l.itemId != null ? state.byId.get(l.itemId) : null) })),
+      subtotal: sub,
+      descuento: desc,
+      descuentoMonto: descMonto,
+      total: sub - descMonto
+    };
+  }
+
+  function buildSummary(rec = draftRecord()) {
+    const h = rec.header;
     const out = [];
     out.push('🐾 *Resumen de atención veterinaria*');
-    out.push(`Fecha: ${fmtDateTime(new Date())}`);
+    if (rec.numero != null) out.push(`Comprobante N° ${fmtNum(rec.numero)}`);
+    out.push(`Fecha: ${fmtDateTime(rec.fecha)}`);
     const pac = [h.paciente || null, [h.especie, h.peso ? `${h.peso} kg` : ''].filter(Boolean).join(', ') || null];
     if (pac[0] || pac[1]) out.push(`Paciente: ${pac[0] || '—'}${pac[1] ? ` (${pac[1]})` : ''}`);
     if (h.tutor) out.push(`Tutor: ${h.tutor}`);
     out.push('');
     out.push('*Detalle:*');
-    if (!b.lines.length) out.push('(sin ítems)');
-    b.lines.forEach((l, i) => {
+    if (!rec.lines.length) out.push('(sin ítems)');
+    rec.lines.forEach((l, i) => {
       out.push(`${i + 1}. ${l.nombre}`);
       if (l.aplicacion) out.push(`   Aplicado: ${l.aplicacion.replace(/^Aplicar /, '')}`);
       if (l.consumo) out.push(`   ${l.consumo}`);
       out.push(`   ${cobroText(l)} = ${clp(lineSubtotal(l))}`);
     });
     out.push('');
-    out.push(`*TOTAL A PAGAR: ${clp(boletaTotal())}*`);
+    if (rec.descuentoMonto > 0) {
+      out.push(`Subtotal: ${clp(rec.subtotal)}`);
+      out.push(`Descuento ${discountLabel(rec.descuento)}${rec.descuento.motivo ? ` (${rec.descuento.motivo})` : ''}: −${clp(rec.descuentoMonto)}`);
+    }
+    out.push(`*TOTAL A PAGAR: ${clp(rec.total)}*`);
     if (h.notas) { out.push(''); out.push(`Notas: ${h.notas}`); }
     return out.join('\n');
   }
@@ -1030,6 +1181,492 @@ if (typeof document !== 'undefined') {
     toast(`Agregado: ${item.nombre}`);
   }
 
+  /* ================= STOCK LOCAL ================= */
+  // El stock del CSV no se modifica: se descuenta "momentáneamente" lo usado en boletas
+  // guardadas (desde la última importación o reinicio) y lo que hay en la boleta en curso.
+
+  function stockSince() { return (state.meta && (state.meta.stockSince || state.meta.fecha)) || ''; }
+
+  let usedCache = null;
+  function invalidateStock() { usedCache = null; }
+
+  /** { hist: Map(id→cant), draft: Map(id→cant), total: Map(id→cant) } */
+  function usedMaps() {
+    if (usedCache) return usedCache;
+    const hist = new Map(), draft = new Map(), total = new Map();
+    const add = (m, id, q) => { if (id != null && q > 0) m.set(id, round((m.get(id) || 0) + q, 4)); };
+    const since = stockSince();
+    state.history.forEach((r) => {
+      if (since && r.fecha < since) return;
+      r.lines.forEach((l) => { add(hist, l.itemId, l.stockUse); add(total, l.itemId, l.stockUse); });
+    });
+    state.boleta.lines.forEach((l) => {
+      const q = lineStockUse(l, l.itemId != null ? state.byId.get(l.itemId) : null);
+      add(draft, l.itemId, q); add(total, l.itemId, q);
+    });
+    usedCache = { hist, draft, total };
+    return usedCache;
+  }
+
+  /** Stock local efectivo (CSV − usado). null si el ítem no maneja stock. */
+  function effStock(item) {
+    if (!item || item.tipo === 'servicio' || item.stock == null) return null;
+    return round(item.stock - (usedMaps().total.get(item.id) || 0), 4);
+  }
+
+  function stockInfo(item) {
+    const eff = effStock(item);
+    if (eff == null) return '';
+    const changed = Math.abs(eff - item.stock) > 1e-9;
+    return `<span class="stock-txt">Stock: <b>${esc(fmtSmart(eff, 2))}</b>${changed ? ` <small>(CSV ${esc(fmtSmart(item.stock, 2))})</small>` : ''}</span>`;
+  }
+
+  function renderStockLocal() {
+    const el = $('#stock-local');
+    if (!state.catalog.length) { el.innerHTML = ''; return; }
+    const u = usedMaps();
+    const nh = u.hist.size, nd = u.draft.size;
+    el.innerHTML = `
+      <div class="stock-local-box">
+        <div><b>Stock local</b> <span class="muted">· descontado desde ${esc(fmtDateTime(stockSince()))}</span></div>
+        <div class="muted">${nh || nd
+          ? `${nh} ${plural(nh, 'ítem descontado', 'ítems descontados')} por boletas guardadas${nd ? ` · ${nd} en la boleta actual` : ''}. Se reinicia al importar un CSV actualizado.`
+          : 'Aún no hay descuentos de stock. Al guardar boletas se irá descontando aquí.'}</div>
+        ${nh ? '<button type="button" class="link-btn" id="btn-stock-reset">Reiniciar descuentos (ya actualicé el stock real)</button>' : ''}
+      </div>`;
+  }
+
+  /* ================= FINALIZAR BOLETA ================= */
+  let lastRecord = null;
+
+  async function finalizeBoleta() {
+    if (!state.boleta.lines.length) { toast('Agrega al menos un ítem'); return; }
+    const rec = draftRecord();
+    rec.id = uid();
+    rec.numero = Math.max(state.settings.nextNum || 1, ...state.history.map((r) => (r.numero || 0) + 1));
+    state.settings.nextNum = rec.numero + 1;
+    state.history.unshift(rec);
+    await saveHistory();
+
+    // Nueva atención: boleta vacía y peso en blanco (la especie se mantiene)
+    state.boleta = newBoleta();
+    state.settings.peso = '';
+    invalidateStock();
+    saveDraft(true);
+    recomputeRounded();
+    renderPatientBar(); renderResults(); renderCalcPanel(); renderBoleta();
+
+    lastRecord = rec;
+    $('#done-title').textContent = `Boleta N° ${fmtNum(rec.numero)} guardada`;
+    $('#done-msg').textContent = `Total ${clp(rec.total)} · ${rec.lines.length} ${plural(rec.lines.length, 'ítem', 'ítems')}`
+      + `${rec.descuentoMonto > 0 ? ` · descuento ${clp(rec.descuentoMonto)}` : ''}. El stock se descontó en la app.`;
+    $('#dlg-done').showModal();
+  }
+
+  /* ================= HISTORIAL ================= */
+  const histOpen = new Set();
+
+  function localDay(iso) {
+    const d = new Date(iso);
+    return isNaN(d) ? '' : `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+
+  function filteredHistory() {
+    const q = norm($('#hist-search').value);
+    const from = $('#hist-from').value, to = $('#hist-to').value;
+    return state.history.filter((r) => {
+      const day = localDay(r.fecha);
+      if (from && day < from) return false;
+      if (to && day > to) return false;
+      if (!q) return true;
+      const h = r.header || {};
+      const hay = norm([fmtNum(r.numero), h.paciente, h.tutor, h.notas, ...r.lines.map((l) => l.nombre)].join(' '));
+      return hay.includes(q);
+    });
+  }
+
+  function renderHistory() {
+    const list = filteredHistory();
+    const all = state.history.length;
+    $('#hist-count').textContent = all ? (list.length === all ? `${all}` : `${list.length} / ${all}`) : '';
+    const tot = list.reduce((s, r) => s + (r.total || 0), 0);
+    const desc = list.reduce((s, r) => s + (r.descuentoMonto || 0), 0);
+    $('#hist-stats').innerHTML = all ? `
+      <div><b>${list.length}</b><span>${plural(list.length, 'boleta', 'boletas')}</span></div>
+      <div><b>${clp(tot)}</b><span>Total cobrado</span></div>
+      <div><b>${clp(desc)}</b><span>Descuentos</span></div>` : '';
+    $('#btn-xlsx').disabled = !list.length;
+
+    const ul = $('#hist-list');
+    if (!all) {
+      ul.innerHTML = '<li class="card empty"><p><strong>Aún no hay boletas guardadas.</strong></p><p class="muted">En la pestaña Boleta, toca “Finalizar y guardar” para registrarlas aquí.</p></li>';
+      return;
+    }
+    if (!list.length) { ul.innerHTML = '<li class="card empty muted">Ninguna boleta coincide con el filtro.</li>'; return; }
+
+    ul.innerHTML = list.map((r) => {
+      const h = r.header || {};
+      const who = [h.paciente, h.tutor ? `Tutor: ${h.tutor}` : ''].filter(Boolean).join(' · ') || 'Sin datos de paciente';
+      const lines = r.lines.map((l) => `
+        <div class="hl-row">
+          <div><b>${esc(l.nombre)}</b><small>${esc(cobroText(l))}${l.stockUse > 0 ? ` · stock −${esc(fmtSmart(l.stockUse, 2))}` : ''}</small></div>
+          <span>${clp(lineSubtotal(l))}</span>
+        </div>`).join('');
+      return `
+        <li class="card hist-item" data-id="${esc(r.id)}">
+          <details${histOpen.has(r.id) ? ' open' : ''}>
+            <summary>
+              <div class="hist-top">
+                <span class="hist-num">N° ${fmtNum(r.numero)}</span>
+                <span class="hist-total">${clp(r.total)}</span>
+              </div>
+              <div class="hist-sub">${esc(fmtDateTime(r.fecha))} · ${esc(who)}</div>
+              <div class="hist-sub">${r.lines.length} ${plural(r.lines.length, 'ítem', 'ítems')}${h.especie ? ` · ${esc(h.especie)}` : ''}${h.peso ? ` ${esc(h.peso)} kg` : ''}${r.descuentoMonto > 0 ? ` · <span class="disc-tag">Desc. ${esc(discountLabel(r.descuento))}</span>` : ''}</div>
+            </summary>
+            <div class="hist-body">
+              ${lines}
+              ${r.descuentoMonto > 0 ? `
+                <div class="hl-row muted"><div>Subtotal</div><span>${clp(r.subtotal)}</span></div>
+                <div class="hl-row disc"><div>Descuento ${esc(discountLabel(r.descuento))}${r.descuento.motivo ? ` · ${esc(r.descuento.motivo)}` : ''}</div><span>−${clp(r.descuentoMonto)}</span></div>` : ''}
+              <div class="hl-row total"><div>Total</div><span>${clp(r.total)}</span></div>
+              ${h.notas ? `<p class="muted hist-notes">📝 ${esc(h.notas)}</p>` : ''}
+              <div class="hist-actions">
+                <button type="button" class="btn outline" data-hact="pdf">⬇ PDF</button>
+                <button type="button" class="btn outline" data-hact="copy">📋 Copiar</button>
+                <button type="button" class="btn danger-outline" data-hact="del">🗑 Eliminar</button>
+              </div>
+            </div>
+          </details>
+        </li>`;
+    }).join('');
+  }
+
+  async function deleteRecord(id) {
+    const r = state.history.find((x) => x.id === id);
+    if (!r) return;
+    const since = stockSince();
+    const n = (!since || r.fecha >= since) ? r.lines.filter((l) => l.stockUse > 0).length : 0;
+    const ok = await confirmDialog(`¿Eliminar la boleta N° ${fmtNum(r.numero)}?`,
+      `${fmtDateTime(r.fecha)} · ${clp(r.total)}. ${n ? `Se devolverá al stock local lo descontado (${n} ${plural(n, 'ítem', 'ítems')}). ` : ''}Esta acción no se puede deshacer.`,
+      'Sí, eliminar');
+    if (!ok) return;
+    state.history = state.history.filter((x) => x.id !== id);
+    histOpen.delete(id);
+    await saveHistory();
+    invalidateStock();
+    renderHistory();
+    toast(`Boleta N° ${fmtNum(r.numero)} eliminada`);
+  }
+
+  /* ================= PDF ================= */
+  function safeName(s) {
+    return norm(s).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30);
+  }
+
+  function recordPdf(rec) {
+    const P = VetDocs.pdf();
+    const M = 40, W = P.W, R = W - M, H = P.H;
+    const C = { dark: '#26321f', olive: '#4f5e35', cream: '#f4f0e6', zebra: '#faf8f2', line: '#ddd5c3', muted: '#6d6b5c', text: '#2a2b22', soft: '#d9d4c3' };
+    const clinic = state.settings.clinic || {};
+    const titulo = clinic.nombre || 'Atención veterinaria';
+    const isQuote = rec.numero == null;
+    const h = rec.header || {};
+    let y = 0;
+
+    const fit = (txt, maxW, size, bold) => {
+      const ls = P.wrap(txt || '—', maxW, size, bold);
+      if (ls.length <= 1) return ls[0] || '—';
+      let t = ls[0];
+      while (t.length > 1 && P.textWidth(t + '…', size, bold) > maxW) t = t.slice(0, -1);
+      return t + '…';
+    };
+
+    function pageHeader(first) {
+      P.addPage();
+      if (first) {
+        P.rect(0, 0, W, 100, { fill: C.dark });
+        P.rect(0, 100, W, 3, { fill: C.olive });
+        P.text(M, 40, fit(titulo, 300, 16, true), { size: 16, bold: true, color: '#ffffff' });
+        const info = [clinic.rut ? `RUT ${clinic.rut}` : '', clinic.telefono, clinic.direccion].filter(Boolean);
+        P.wrap(info.join('  ·  '), 300, 9).slice(0, 2).forEach((t, i) => P.text(M, 58 + i * 12, t, { size: 9, color: C.soft }));
+        P.text(R, 36, isQuote ? 'COTIZACIÓN' : 'COMPROBANTE DE ATENCIÓN', { size: 10, bold: true, color: '#e9e4d2', align: 'right' });
+        P.text(R, 60, isQuote ? 'Sin número' : `N° ${fmtNum(rec.numero)}`, { size: 19, bold: true, color: '#ffffff', align: 'right' });
+        P.text(R, 79, fmtDateTime(rec.fecha), { size: 9, color: C.soft, align: 'right' });
+        y = 124;
+      } else {
+        P.rect(0, 0, W, 44, { fill: C.dark });
+        P.text(M, 27, fit(titulo, 330, 10, true), { size: 10, bold: true, color: '#ffffff' });
+        P.text(R, 27, isQuote ? 'Cotización (continuación)' : `N° ${fmtNum(rec.numero)} (continuación)`, { size: 9, color: C.soft, align: 'right' });
+        y = 68;
+      }
+    }
+
+    const cols = { cant: 392, unit: 472, sub: R - 8, descW: 262 };
+    function tableHead() {
+      P.rect(M, y, R - M, 22, { fill: C.olive });
+      const o = { size: 8.5, bold: true, color: '#ffffff' };
+      P.text(M + 8, y + 14.5, 'DESCRIPCIÓN', o);
+      P.text(cols.cant, y + 14.5, 'CANT.', { ...o, align: 'right' });
+      P.text(cols.unit, y + 14.5, 'P. UNITARIO', { ...o, align: 'right' });
+      P.text(cols.sub, y + 14.5, 'SUBTOTAL', { ...o, align: 'right' });
+      y += 22;
+    }
+
+    pageHeader(true);
+
+    // Datos del paciente
+    P.rect(M, y, R - M, 54, { fill: C.cream });
+    const cell = (x, w, label, val) => {
+      P.text(x, y + 19, label, { size: 7.5, bold: true, color: C.muted });
+      P.text(x, y + 36, fit(val, w, 11, true), { size: 11, bold: true, color: C.text });
+    };
+    cell(M + 12, 160, 'PACIENTE', h.paciente);
+    cell(M + 190, 140, 'ESPECIE / PESO', [h.especie, h.peso ? `${h.peso} kg` : ''].filter(Boolean).join(' · '));
+    cell(M + 345, R - M - 357, 'TUTOR', h.tutor);
+    y += 72;
+
+    tableHead();
+    if (!rec.lines.length) {
+      P.text(M + 8, y + 18, '(sin ítems)', { size: 10, color: C.muted });
+      y += 28;
+    }
+    rec.lines.forEach((l, i) => {
+      const nameL = P.wrap(l.nombre, cols.descW, 10, true);
+      const det = [];
+      if (l.aplicacion) det.push(l.aplicacion + (l.dosisInfo ? ` · ${l.dosisInfo}` : ''));
+      if (l.consumo) det.push(l.consumo);
+      const detL = det.flatMap((t) => P.wrap(t, cols.descW, 8));
+      const rowH = 12 + nameL.length * 13 + detL.length * 10.5 + 2;
+      if (y + rowH > H - 110) { pageHeader(false); tableHead(); }
+      if (i % 2 === 1) P.rect(M, y, R - M, rowH, { fill: C.zebra });
+      let yy = y + 17;
+      nameL.forEach((t) => { P.text(M + 8, yy, t, { size: 10, bold: true, color: C.text }); yy += 13; });
+      detL.forEach((t) => { P.text(M + 8, yy - 1, t, { size: 8, color: C.muted }); yy += 10.5; });
+      P.text(cols.cant, y + 17, fmtCobroQty(l.cantidad, l.unidad), { size: 10, align: 'right', color: C.text });
+      P.text(cols.unit, y + 17, clp(l.precio) + (l.unidad === 'mL' ? '/mL' : ''), { size: 10, align: 'right', color: C.text });
+      P.text(cols.sub, y + 17, clp(lineSubtotal(l)), { size: 10, bold: true, align: 'right', color: C.text });
+      y += rowH;
+      P.line(M, y, R, y, { color: C.line, width: 0.5 });
+    });
+
+    // Totales
+    const needed = (rec.descuentoMonto > 0 ? 50 : 0) + 60 + (h.notas ? 60 : 0);
+    if (y + needed > H - 70) pageHeader(false);
+    y += 18;
+    const tx = 340;
+    if (rec.descuentoMonto > 0) {
+      P.text(tx, y, 'Subtotal', { size: 10, color: C.muted });
+      P.text(R - 10, y, clp(rec.subtotal), { size: 10, align: 'right', color: C.text });
+      y += 17;
+      P.text(tx, y, `Descuento ${discountLabel(rec.descuento)}`, { size: 10, color: C.muted });
+      P.text(R - 10, y, `-${clp(rec.descuentoMonto)}`, { size: 10, align: 'right', color: '#a5402d' });
+      if (rec.descuento.motivo) { y += 12; P.text(tx, y, fit(rec.descuento.motivo, R - tx - 10, 8), { size: 8, color: C.muted }); }
+      y += 12;
+    }
+    P.rect(tx - 12, y, R - tx + 12, 32, { fill: C.dark });
+    P.text(tx, y + 20.5, 'TOTAL', { size: 11, bold: true, color: '#e9e4d2' });
+    P.text(R - 10, y + 21.5, clp(rec.total), { size: 16, bold: true, color: '#ffffff', align: 'right' });
+    y += 52;
+
+    if (h.notas) {
+      P.text(M, y, 'NOTAS', { size: 7.5, bold: true, color: C.muted });
+      y += 13;
+      P.wrap(h.notas, R - M, 9.5).forEach((t) => {
+        if (y > H - 70) { pageHeader(false); }
+        P.text(M, y, t, { size: 9.5, color: C.text }); y += 12.5;
+      });
+    }
+
+    // Pie de página en todas las páginas
+    const n = P.pageCount();
+    for (let i = 0; i < n; i++) {
+      P.setPage(i);
+      P.line(M, H - 46, R, H - 46, { color: C.line, width: 0.6 });
+      P.text(M, H - 32, 'Documento no válido como boleta tributaria (SII) · Generado con VetDosis Offline', { size: 7.5, color: C.muted });
+      P.text(R, H - 32, `Página ${i + 1} de ${n}`, { size: 7.5, color: C.muted, align: 'right' });
+    }
+    return P.output();
+  }
+
+  async function downloadPdf(rec) {
+    try {
+      const blob = recordPdf(rec);
+      const pac = safeName(rec.header && rec.header.paciente);
+      const name = rec.numero != null
+        ? `boleta_${fmtNum(rec.numero)}${pac ? '_' + pac : ''}.pdf`
+        : `cotizacion_${localDay(rec.fecha)}${pac ? '_' + pac : ''}.pdf`;
+      VetDocs.download(blob, name);
+      toast(`⬇ ${name}`);
+    } catch (e) {
+      console.error(e);
+      toast('No se pudo generar el PDF', 3000);
+    }
+  }
+
+  /* ================= EXCEL ================= */
+  function exportXlsx(records) {
+    const recs = records || state.history;
+    const boletas = {
+      name: 'Boletas',
+      columns: [
+        { header: 'N°', width: 7, type: 'int' }, { header: 'Fecha', width: 17, type: 'date' },
+        { header: 'Paciente', width: 18 }, { header: 'Especie', width: 9 }, { header: 'Peso (kg)', width: 10, type: 'num' },
+        { header: 'Tutor', width: 20 }, { header: 'Ítems', width: 7, type: 'int' },
+        { header: 'Subtotal', width: 12, type: 'clp' }, { header: 'Descuento', width: 12, type: 'clp' },
+        { header: 'Detalle descuento', width: 22 }, { header: 'Total', width: 12, type: 'clp' }, { header: 'Notas', width: 34 }
+      ],
+      rows: recs.map((r) => {
+        const h = r.header || {};
+        return [r.numero, r.fecha, h.paciente, h.especie, parseNum(h.peso), h.tutor, r.lines.length,
+          r.subtotal, r.descuentoMonto || 0,
+          r.descuentoMonto > 0 ? `${discountLabel(r.descuento)}${r.descuento.motivo ? ' · ' + r.descuento.motivo : ''}` : '',
+          r.total, h.notas];
+      })
+    };
+    const detalle = {
+      name: 'Detalle',
+      columns: [
+        { header: 'N° boleta', width: 9, type: 'int' }, { header: 'Fecha', width: 17, type: 'date' },
+        { header: 'Paciente', width: 16 }, { header: 'ID ítem', width: 8, type: 'int' }, { header: 'Ítem', width: 34 },
+        { header: 'Categoría', width: 14 }, { header: 'Aplicación', width: 30 }, { header: 'Dosis', width: 24 },
+        { header: 'Cantidad cobrada', width: 10, type: 'num' }, { header: 'Unidad', width: 8 },
+        { header: 'Precio unitario', width: 13, type: 'clp' }, { header: 'Subtotal', width: 12, type: 'clp' },
+        { header: 'Stock descontado', width: 11, type: 'num' }
+      ],
+      rows: recs.flatMap((r) => r.lines.map((l) => [r.numero, r.fecha, (r.header || {}).paciente, l.itemId, l.nombre,
+        l.categoria, (l.aplicacion || '').replace(/^Aplicar /, ''), l.dosisInfo, l.cantidad, l.unidad, l.precio,
+        lineSubtotal(l), l.stockUse || 0]))
+    };
+    const u = usedMaps();
+    const stock = {
+      name: 'Stock',
+      columns: [
+        { header: 'ID', width: 7, type: 'int' }, { header: 'Nombre', width: 36 }, { header: 'Categoría', width: 15 },
+        { header: 'Unidad cobro', width: 12 }, { header: 'Stock CSV', width: 10, type: 'num' },
+        { header: 'Descontado (boletas)', width: 12, type: 'num' }, { header: 'En boleta actual', width: 11, type: 'num' },
+        { header: 'Stock local', width: 11, type: 'num' }
+      ],
+      rows: state.catalog.filter((it) => it.tipo !== 'servicio' && (it.stock != null || u.total.has(it.id)))
+        .map((it) => [it.id, it.nombre, it.categoria, it.cobro, it.stock, u.hist.get(it.id) || 0, u.draft.get(it.id) || 0,
+          it.stock != null ? effStock(it) : null])
+    };
+    const blob = VetDocs.xlsx([boletas, detalle, stock]);
+    const name = `vetdosis_historial_${localDay(new Date().toISOString())}.xlsx`;
+    VetDocs.download(blob, name);
+    toast(`⬇ ${name} · ${recs.length} ${plural(recs.length, 'boleta', 'boletas')}`, 3000);
+  }
+
+  /* ================= ALMACENAMIENTO ================= */
+  function jsonBytes(v) {
+    try { return new Blob([JSON.stringify(v == null ? null : v)]).size; } catch (e) { return 0; }
+  }
+
+  async function cacheUsage() {
+    if (typeof caches === 'undefined') return null;
+    let bytes = 0, files = 0;
+    const names = await caches.keys();
+    for (const name of names) {
+      const c = await caches.open(name);
+      for (const req of await c.keys()) {
+        const res = await c.match(req);
+        if (res) { bytes += (await res.clone().blob()).size; files++; }
+      }
+    }
+    return { bytes, files, names };
+  }
+
+  let storageBusy = false;
+  async function renderStorage() {
+    const el = $('#storage-info');
+    if (storageBusy) return;
+    storageBusy = true;
+    try {
+      const rows = [
+        ['Catálogo', jsonBytes(state.catalog) + jsonBytes(state.meta), `${state.catalog.length} ítems`],
+        ['Historial de boletas', jsonBytes(state.history), `${state.history.length} ${plural(state.history.length, 'boleta', 'boletas')}`],
+        ['Boleta en curso', jsonBytes(state.boleta), `${state.boleta.lines.length} ítems`],
+        ['Ajustes', jsonBytes(state.settings), '']
+      ];
+      const data = rows.reduce((s, r) => s + r[1], 0);
+      let ls = 0;
+      try { Object.keys(localStorage).forEach((k) => { if (k.startsWith('vetdosis:')) ls += (k.length + (localStorage.getItem(k) || '').length) * 2; }); } catch (e) { /* ignorar */ }
+      let cache = null;
+      try { cache = await cacheUsage(); } catch (e) { cache = null; }
+      let est = null, persisted = null;
+      try { if (navigator.storage && navigator.storage.estimate) est = await navigator.storage.estimate(); } catch (e) { est = null; }
+      try { if (navigator.storage && navigator.storage.persisted) persisted = await navigator.storage.persisted(); } catch (e) { persisted = null; }
+
+      const pct = est && est.quota ? Math.min(100, (est.usage / est.quota) * 100) : null;
+      el.innerHTML = `
+        ${est ? `
+          <div class="usage-head"><b>${fmtBytes(est.usage)}</b> usados <span class="muted">de ${fmtBytes(est.quota)} disponibles</span></div>
+          <div class="usage-bar"><span style="width:${Math.max(pct, 0.8).toFixed(2)}%"></span></div>
+          <p class="muted usage-note">${pct < 0.01 ? '<0.01' : round(pct, 2)}% del espacio que el navegador permite a esta app.</p>` : ''}
+        <ul class="info-list">
+          ${rows.map((r) => `<li><span>${r[0]} ${r[2] ? `<small class="muted">· ${r[2]}</small>` : ''}</span><span>${fmtBytes(r[1])}</span></li>`).join('')}
+          <li><span><b>Base de datos (IndexedDB)</b></span><span><b>${fmtBytes(data)}</b></span></li>
+          <li><span>Respaldo espejo (localStorage)</span><span>${fmtBytes(ls)}</span></li>
+          <li><span>Caché offline (archivos de la app) ${cache ? `<small class="muted">· ${cache.files} archivos</small>` : ''}</span><span>${cache ? fmtBytes(cache.bytes) : 'No disponible'}</span></li>
+          ${persisted != null ? `<li><span>Protegido contra borrado automático</span><span>${persisted ? 'Sí' : 'No'}</span></li>` : ''}
+        </ul>`;
+    } finally { storageBusy = false; }
+  }
+
+  let suppressUpdateToast = false;
+  async function clearOfflineCache() {
+    const ok = await confirmDialog('¿Borrar caché offline?',
+      navigator.onLine
+        ? 'Se borrarán los archivos de la app guardados para funcionar sin internet y se descargarán de nuevo ahora. Tus datos (catálogo, boletas e historial) NO se borran.'
+        : 'Estás sin conexión: la app no podrá abrirse sin internet hasta que vuelvas a conectarte. Tus datos (catálogo, boletas e historial) NO se borran.',
+      'Borrar caché');
+    if (!ok) return;
+    try {
+      if (typeof caches !== 'undefined') for (const k of await caches.keys()) await caches.delete(k);
+      if (navigator.onLine && 'serviceWorker' in navigator && location.protocol !== 'file:') {
+        suppressUpdateToast = true;
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) await reg.unregister();
+        await navigator.serviceWorker.register('./sw.js');
+        toast('Caché borrada y descargada de nuevo ✔', 3000);
+        setTimeout(renderStorage, 2500);
+      } else toast('Caché borrada. Conéctate a internet para volver a guardarla.', 3500);
+    } catch (e) {
+      console.error(e); toast('No se pudo borrar la caché', 3000);
+    }
+    renderStorage();
+  }
+
+  /* ================= ELIMINAR BASE DE DATOS ================= */
+  function openWipe() {
+    $('#wipe-form').reset();
+    $('#wipe-hist-n').textContent = `(${state.history.length})`;
+    $('#wipe-ok').disabled = true;
+    $('#dlg-wipe').showModal();
+  }
+
+  async function doWipe(opts) {
+    clearTimeout(saveTimer);
+    const all = opts.catalog && opts.history && opts.draft && opts.settings;
+    const theme = state.settings.theme;
+    if (all) await Store.wipeAll();
+    if (opts.catalog) {
+      if (!all) { await Store.del('catalog'); await Store.del('meta'); }
+      state.catalog = []; state.byId = new Map(); state.meta = null; state.calc.itemId = null;
+    }
+    if (opts.history) { if (!all) await Store.del('history'); state.history = []; histOpen.clear(); }
+    if (opts.draft) { if (!all) await Store.del('draft'); state.boleta = newBoleta(); }
+    if (opts.settings) {
+      if (!all) await Store.del('settings');
+      state.settings = { especie: 'perro', peso: '', theme, nextNum: 1, clinic: { nombre: '', rut: '', telefono: '', direccion: '' } };
+    }
+    invalidateStock();
+    if (!opts.draft) saveDraft(true);
+    applyTheme();
+    renderPatientBar(); renderResults(); renderCalcPanel(); renderBoleta(); renderCatalogView();
+    const what = [opts.catalog && 'catálogo', opts.history && 'historial', opts.draft && 'boleta en curso', opts.settings && 'ajustes'].filter(Boolean);
+    toast(`Eliminado: ${what.join(', ')}`, 3000);
+  }
+
   /* ================= CATÁLOGO ================= */
 
   function renderCatalogView() {
@@ -1053,8 +1690,16 @@ if (typeof document !== 'undefined') {
     $('#import-warnings').innerHTML = w.length ? `
       <details class="warn-box"><summary>⚠ ${w.length} ${plural(w.length, 'observación', 'observaciones')} en la última importación</summary>
         <ul>${w.slice(0, 50).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : '';
+    renderStockLocal();
     renderCatList();
+    renderClinic();
     renderAppInfo();
+    renderStorage();
+  }
+
+  function renderClinic() {
+    const c = state.settings.clinic || {};
+    $$('[data-clinic]').forEach((el) => { if (document.activeElement !== el) el.value = c[el.dataset.clinic] || ''; });
   }
 
   function renderCatList() {
@@ -1065,7 +1710,7 @@ if (typeof document !== 'undefined') {
       <li>
         <div class="name">${esc(it.nombre)}</div>
         <div class="meta">${catTag(it)}${it.concTexto ? `<span>${esc(it.concTexto)}</span>` : ''}<span class="price">${esc(priceLabel(it))}</span>
-        ${it.stock != null && it.tipo !== 'servicio' ? `<span>Stock: ${esc(fmtSmart(it.stock))}</span>` : ''}${stockTag(it)}</div>
+        ${stockInfo(it)}${stockTag(it, effStock(it))}</div>
       </li>`).join('') || '<li class="muted">Sin ítems.</li>';
   }
 
@@ -1087,11 +1732,21 @@ if (typeof document !== 'undefined') {
       const text = decodeBytes(buf);
       const { items, warnings, counts } = buildCatalog(text);
       const meta = { fecha: new Date().toISOString(), archivo: file.name, counts, total: items.length, warnings };
+      // ¿Mantener los descuentos de stock locales o empezar desde el stock del nuevo CSV?
+      const pend = usedMaps().hist.size;
+      let reset = true;
+      if (pend) {
+        reset = await confirmDialog('¿Reiniciar descuentos de stock?',
+          `Hay ${pend} ${plural(pend, 'ítem', 'ítems')} con stock descontado por boletas guardadas en la app. Si este CSV ya incluye esas ventas (stock real actualizado), reinicia. Si es el mismo CSV de antes, mantén los descuentos.`,
+          'Sí, reiniciar', 'No, mantener', false);
+      }
+      meta.stockSince = reset ? meta.fecha : stockSince();
       state.catalog = items;
       state.byId = new Map(items.map((it) => [it.id, it]));
       state.meta = meta;
       await Store.set('catalog', items);
       await Store.set('meta', meta);
+      invalidateStock();
       if (state.calc.itemId != null && !state.byId.has(state.calc.itemId)) state.calc.itemId = null;
       renderCatalogView();
       renderResults();
@@ -1215,6 +1870,73 @@ if (typeof document !== 'undefined') {
       state.boleta.header[el.dataset.h] = el.value; saveDraft();
     }));
 
+    // Boleta: descuento
+    const disc = () => state.boleta.descuento || (state.boleta.descuento = { tipo: 'pct', valor: 0, motivo: '' });
+    const discChanged = () => { renderDiscount(); renderTotals(); saveDraft(); };
+    $$('#disc-type .seg-btn').forEach((b) => b.addEventListener('click', () => {
+      const d = disc();
+      if (d.tipo === b.dataset.disc) return;
+      d.tipo = b.dataset.disc; d.valor = 0;
+      $('#disc-value').value = '';
+      discChanged();
+      $('#disc-value').focus();
+    }));
+    $('#disc-value').addEventListener('input', (e) => {
+      const d = disc();
+      const clean = e.target.value.replace(d.tipo === 'monto' ? /[^\d.$]/g : /[^\d.,]/g, '');
+      if (clean !== e.target.value) e.target.value = clean;
+      const v = d.tipo === 'monto' ? parsePrice(clean) : parseNum(clean);
+      d.valor = v > 0 ? v : 0;
+      discChanged();
+    });
+    $('#disc-value').addEventListener('change', (e) => {
+      const d = disc();
+      if (d.tipo === 'pct' && d.valor > 100) { d.valor = 100; toast('El descuento máximo es 100%'); }
+      e.target.value = d.valor > 0 ? String(d.valor) : '';
+      discChanged();
+    });
+    $$('#disc-quick .chip').forEach((c) => c.addEventListener('click', () => {
+      const d = disc();
+      const q = Number(c.dataset.quick);
+      if (q === 0) { d.valor = 0; d.motivo = ''; } else { d.tipo = 'pct'; d.valor = q; }
+      discChanged();
+    }));
+    $('#disc-motivo').addEventListener('input', (e) => { disc().motivo = e.target.value; saveDraft(); });
+
+    // Boleta: finalizar / PDF
+    $('#btn-finalize').addEventListener('click', finalizeBoleta);
+    $('#btn-pdf-draft').addEventListener('click', () => {
+      if (!state.boleta.lines.length) { toast('La boleta no tiene ítems'); return; }
+      downloadPdf(draftRecord());
+    });
+    $('#done-pdf').addEventListener('click', () => { if (lastRecord) downloadPdf(lastRecord); });
+    $('#done-copy').addEventListener('click', async () => {
+      if (!lastRecord) return;
+      const ok = await copyText(buildSummary(lastRecord));
+      toast(ok ? '✔ Resumen copiado' : 'No se pudo copiar automáticamente', 2500);
+    });
+
+    // Historial
+    ['#hist-search', '#hist-from', '#hist-to'].forEach((sel) => $(sel).addEventListener('input', renderHistory));
+    $('#btn-xlsx').addEventListener('click', () => exportXlsx(filteredHistory()));
+    $('#hist-list').addEventListener('toggle', (e) => {
+      const li = e.target.closest && e.target.closest('li[data-id]');
+      if (!li) return;
+      if (e.target.open) histOpen.add(li.dataset.id); else histOpen.delete(li.dataset.id);
+    }, true);
+    $('#hist-list').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-hact]');
+      if (!btn) return;
+      const id = btn.closest('li[data-id]').dataset.id;
+      const rec = state.history.find((r) => r.id === id);
+      if (!rec) return;
+      if (btn.dataset.hact === 'pdf') downloadPdf(rec);
+      else if (btn.dataset.hact === 'copy') {
+        const ok = await copyText(buildSummary(rec));
+        toast(ok ? '✔ Resumen copiado' : 'No se pudo copiar automáticamente', 2500);
+      } else if (btn.dataset.hact === 'del') deleteRecord(id);
+    });
+
     // Boleta: líneas
     $('#lines').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-act]');
@@ -1288,16 +2010,57 @@ if (typeof document !== 'undefined') {
     $('#btn-clear').addEventListener('click', async () => {
       const n = state.boleta.lines.length;
       const ok = await confirmDialog('¿Limpiar boleta?',
-        `Se borrarán ${n} ${plural(n, 'ítem', 'ítems')} y los datos del paciente. Esta acción no se puede deshacer.`, 'Sí, limpiar');
+        `Se borrarán ${n} ${plural(n, 'ítem', 'ítems')}, el descuento, los datos del paciente y el peso, sin guardarlos en el historial. Esta acción no se puede deshacer.`, 'Sí, limpiar');
       if (!ok) return;
       state.boleta = newBoleta();
-      saveDraft(true); renderBoleta();
+      state.settings.peso = '';
+      saveDraft(true);
+      recomputeRounded();
+      renderPatientBar(); renderResults(); renderCalcPanel(); renderBoleta();
       toast('Nueva boleta lista');
     });
 
     // Catálogo
     $('#csv-input').addEventListener('change', (e) => handleCsvFile(e.target.files && e.target.files[0]));
     $('#cat-search').addEventListener('input', renderCatList);
+    $('#stock-local').addEventListener('click', async (e) => {
+      if (!e.target.closest('#btn-stock-reset')) return;
+      const ok = await confirmDialog('¿Reiniciar descuentos de stock?',
+        'El stock volverá a ser el del último CSV importado. Hazlo cuando ya hayas subido las ventas a tu base de datos real. El historial de boletas no se borra.',
+        'Sí, reiniciar', 'Cancelar', false);
+      if (!ok) return;
+      state.meta.stockSince = new Date().toISOString();
+      await Store.set('meta', state.meta);
+      invalidateStock(); renderCatalogView(); renderResults(); renderCalcPanel();
+      toast('Descuentos de stock reiniciados');
+    });
+
+    // Datos de la clínica (para el PDF)
+    $$('[data-clinic]').forEach((el) => el.addEventListener('input', () => {
+      state.settings.clinic = { ...(state.settings.clinic || {}), [el.dataset.clinic]: el.value };
+      saveDraft();
+    }));
+
+    // Almacenamiento
+    $('#btn-storage-refresh').addEventListener('click', renderStorage);
+    $('#btn-clear-cache').addEventListener('click', clearOfflineCache);
+    $('#btn-wipe').addEventListener('click', openWipe);
+    $('#wipe-confirm').addEventListener('input', (e) => {
+      $('#wipe-ok').disabled = e.target.value.trim().toUpperCase() !== 'ELIMINAR';
+    });
+    $('#wipe-backup').addEventListener('click', () => {
+      if (!state.history.length && !state.catalog.length) { toast('No hay datos para respaldar'); return; }
+      exportXlsx(state.history);
+    });
+    $('#dlg-wipe').addEventListener('close', () => {
+      const dlg = $('#dlg-wipe');
+      if (dlg.returnValue !== 'ok') return;
+      if ($('#wipe-confirm').value.trim().toUpperCase() !== 'ELIMINAR') return;
+      const f = $('#wipe-form');
+      const opts = { catalog: f.catalog.checked, history: f.history.checked, draft: f.draft.checked, settings: f.settings.checked };
+      if (!opts.catalog && !opts.history && !opts.draft && !opts.settings) { toast('No seleccionaste nada para eliminar'); return; }
+      doWipe(opts);
+    });
 
     // Guardar al salir / cambiar de app
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveDraft(true); });
@@ -1347,6 +2110,7 @@ if (typeof document !== 'undefined') {
         });
         navigator.serviceWorker.addEventListener('controllerchange', () => {
           ask();
+          if (suppressUpdateToast) { suppressUpdateToast = false; return; }
           if (hadController) toast('Nueva versión instalada · toca para recargar', 8000, () => location.reload());
           else toast('Lista para usar sin conexión ✔');
         });
@@ -1362,16 +2126,28 @@ if (typeof document !== 'undefined') {
     $('#csv-columns').textContent = CSV_COLUMNS.join(';');
     bindEvents();
     try {
-      const [catalog, meta, draft, settings] = await Promise.all([
-        Store.get('catalog'), Store.get('meta'), Store.get('draft'), Store.get('settings')
+      const [catalog, meta, draft, settings, history] = await Promise.all([
+        Store.get('catalog'), Store.get('meta'), Store.get('draft'), Store.get('settings'), Store.get('history')
       ]);
+      if (Array.isArray(history)) state.history = history;
+      var migrated = false;
       if (Array.isArray(catalog)) {
         state.catalog = catalog;
         state.byId = new Map(catalog.map((it) => [it.id, it]));
       }
       if (meta) state.meta = meta;
-      if (draft && Array.isArray(draft.lines)) state.boleta = { ...newBoleta(), ...draft, header: { ...newBoleta().header, ...(draft.header || {}) } };
-      if (settings) state.settings = { ...state.settings, ...settings };
+      if (settings) state.settings = { ...state.settings, ...settings, clinic: { ...state.settings.clinic, ...(settings.clinic || {}) } };
+      if (draft && Array.isArray(draft.lines)) {
+        const base = newBoleta();
+        const h = { ...(draft.header || {}) };
+        // Migración v1.0: el peso/especie de la boleta pasan a la barra del paciente (se piden una sola vez)
+        if (!state.settings.peso && h.peso) state.settings.peso = String(h.peso);
+        if (/^gato$/i.test(h.especie || '')) state.settings.especie = 'gato';
+        if ('peso' in h || 'especie' in h) migrated = true;
+        delete h.peso; delete h.especie;
+        state.boleta = { ...base, ...draft, header: { ...base.header, ...h }, descuento: { ...base.descuento, ...(draft.descuento || {}) } };
+      }
+      if (migrated) saveDraft(true);
     } catch (e) { console.error('Error cargando datos guardados', e); }
 
     applyTheme();
