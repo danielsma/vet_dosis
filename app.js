@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
@@ -2188,6 +2188,146 @@ if (typeof document !== 'undefined') {
     });
   }
 
+  /* ================= LISTA DE PRECIOS PARA EL TUTOR (PDF) ================= */
+  function priceListPdf() {
+    const P = VetDocs.pdf();
+    const M = 40, W = P.W, R = W - M, H = P.H;
+    const C = { dark: '#26321f', olive: '#4f5e35', cream: '#f4f0e6', zebra: '#faf8f2', line: '#ddd5c3', muted: '#6d6b5c', text: '#2a2b22', soft: '#d9d4c3' };
+    const clinic = state.settings.clinic || {};
+    const titulo = clinic.nombre || 'Atención veterinaria';
+    const logo = logoForPdf();
+    const now = new Date();
+    const fecha = `${pad2(now.getDate())}-${pad2(now.getMonth() + 1)}-${now.getFullYear()}`;
+    let y = 0;
+
+    function header(first) {
+      P.addPage();
+      if (!first) {
+        P.rect(0, 0, W, 44, { fill: C.dark });
+        P.text(M, 27, titulo, { size: 10, bold: true, color: '#ffffff' });
+        P.text(R, 27, `Lista de precios · ${fecha}`, { size: 9, color: C.soft, align: 'right' });
+        y = 66; return;
+      }
+      P.rect(0, 0, W, 100, { fill: C.dark });
+      P.rect(0, 100, W, 3, { fill: C.olive });
+      let tx = M;
+      if (logo) {
+        const box = 68, pad = 5;
+        P.rrect(M, 16, box, box, 10, { fill: '#ffffff' });
+        const k = Math.min((box - pad * 2) / logo.width, (box - pad * 2) / logo.height);
+        P.image(logo, M + (box - logo.width * k) / 2, 16 + (box - logo.height * k) / 2, logo.width * k, logo.height * k);
+        tx = M + box + 14;
+      }
+      const tw = 330 - (tx - M);
+      let ns = 16;
+      while (ns > 12 && P.textWidth(titulo, ns, true) > tw) ns -= 0.5;
+      const nl = P.wrap(titulo, tw, ns, true).slice(0, 2);
+      const ny = nl.length > 1 ? 34 : 40;
+      nl.forEach((t, i) => P.text(tx, ny + i * (ns + 2), t, { size: ns, bold: true, color: '#ffffff' }));
+      const info = [clinic.rut ? `RUT ${clinic.rut}` : '', clinic.telefono, clinic.direccion].filter(Boolean);
+      P.wrap(info.join('  ·  '), tw, 9).slice(0, nl.length > 1 ? 1 : 2)
+        .forEach((t, i) => P.text(tx, ny + (nl.length - 1) * (ns + 2) + 18 + i * 12, t, { size: 9, color: C.soft }));
+      P.text(R, 40, 'LISTA DE PRECIOS', { size: 15, bold: true, color: '#ffffff', align: 'right' });
+      P.text(R, 60, `Vigente al ${fecha}`, { size: 10, bold: true, color: C.soft, align: 'right' });
+      P.text(R, 76, 'Valores con IVA incluido', { size: 8.5, color: C.soft, align: 'right' });
+      y = 126;
+    }
+    const ensure = (h) => { if (y + h > H - 64) header(false); };
+    function section(t) {
+      ensure(48);
+      y += 6;
+      P.rect(M, y, R - M, 24, { fill: C.olive });
+      P.text(M + 10, y + 16, t.toUpperCase(), { size: 10.5, bold: true, color: '#ffffff' });
+      y += 32;
+    }
+    function sub(t) { ensure(34); P.text(M, y + 10, t, { size: 10, bold: true, color: C.olive }); y += 16; P.line(M, y, R, y, { color: C.olive, width: 0.8 }); y += 4; }
+    let zebra = 0;
+    function row(name, price, details = []) {
+      const pw = Math.max(70, P.textWidth(price, 10, true) + 6);
+      const nameL = P.wrap(name, R - M - pw - 24, 10, true);
+      const detL = details.filter(Boolean).flatMap((d) => P.wrap(d, R - M - pw - 24, 8));
+      const h = 8 + nameL.length * 13 + detL.length * 10.5 + 3;
+      ensure(h);
+      if (zebra++ % 2) P.rect(M, y, R - M, h, { fill: C.zebra });
+      let yy = y + 14;
+      nameL.forEach((t) => { P.text(M + 8, yy, t, { size: 10, bold: true, color: C.text }); yy += 13; });
+      detL.forEach((t) => { P.text(M + 8, yy - 1, t, { size: 8, color: C.muted }); yy += 10.5; });
+      P.text(R - 8, y + 14, price, { size: 10, bold: true, align: 'right', color: C.text });
+      y += h;
+    }
+    function note(t) { P.wrap(t, R - M, 8.5).forEach((l) => { ensure(12); P.text(M, y + 8, l, { size: 8.5, color: C.muted }); y += 11; }); y += 4; }
+
+    header(true);
+
+    // 1. Servicios
+    const svcs = activeServices();
+    if (svcs.length) {
+      section('Servicios');
+      let cat = null;
+      svcs.forEach((s) => {
+        if (s.categoria !== cat) { cat = s.categoria; zebra = 0; sub(cat); }
+        row(s.nombre, servicePriceLabel(s), [s.incluye ? `Incluye: ${s.incluye}` : '', s.aparte ? `Se cobra aparte: ${s.aparte}` : '']);
+      });
+    }
+
+    // 2. Descuentos y recargos
+    const desc = discountSummaryRows();
+    const R2 = state.rules;
+    const rec = (R2.horarios || []).map((h) => [h.nombre, h.detalle, h.pct > 0 ? `+${fmtSmart(h.pct)}%` : 'Sin recargo'])
+      .concat((R2.zonas || []).map((z) => [z.nombre, z.detalle, `+${clp(z.monto || 0)}`]));
+    if (R2.minimo.activo) rec.push(['Cargo mínimo por medicamento aplicado', 'Si el medicamento aplicado tiene un valor menor, se cobra este mínimo.', clp(R2.minimo.monto)]);
+    if (desc.length) {
+      section('Descuentos');
+      zebra = 0;
+      desc.forEach((d) => row(d[0], d[2], [d[1]]));
+      note('Los descuentos por servicios adicionales aplican solo a los servicios indicados; no aplican a vacunas, antiparasitarios, medicamentos, sedación, eutanasia, fluidoterapia ni recargos.');
+    }
+    if (rec.length) {
+      section('Recargos');
+      zebra = 0;
+      rec.forEach((d) => row(d[0], d[2], [d[1]]));
+    }
+
+    // 3. Productos (inventario)
+    const prods = state.catalog.filter((it) => it.tipo !== 'servicio' && it.precio > 0 && !isBasicSupply(it.nombre));
+    if (prods.length) {
+      section('Medicamentos, vacunas y productos');
+      const order = ['vacuna', 'antiparasitario', 'medicamento'];
+      const cats = [...new Set(prods.map((p) => p.categoria))].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || String(a).localeCompare(String(b)));
+      const plural = { vacuna: 'Vacunas', antiparasitario: 'Antiparasitarios', medicamento: 'Medicamentos' };
+      cats.forEach((c) => {
+        zebra = 0;
+        sub(plural[c] || (c ? c[0].toUpperCase() + c.slice(1) : 'Otros'));
+        prods.filter((p) => p.categoria === c).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
+          .forEach((p) => row(p.nombre, priceLabel(p), [p.concTexto && !norm(p.nombre).includes(norm(p.concTexto)) ? p.concTexto : '']));
+      });
+      note('Medicamentos inyectables: se cobra según la dosis aplicada (mL) o por unidad, según corresponda. Insumos básicos (jeringas, agujas, algodón, gasas, guantes) incluidos en cada servicio.');
+    }
+
+    if (!svcs.length && !prods.length) {
+      P.text(M, y + 20, 'No hay servicios ni productos cargados.', { size: 11, color: C.muted });
+    }
+
+    const n = P.pageCount();
+    for (let i = 0; i < n; i++) {
+      P.setPage(i);
+      P.line(M, H - 46, R, H - 46, { color: C.line, width: 0.6 });
+      P.text(M, H - 32, `Precios con IVA incluido, vigentes al ${fecha} y sujetos a cambio · ${titulo}`, { size: 7.5, color: C.muted });
+      P.text(R, H - 32, `Página ${i + 1} de ${n}`, { size: 7.5, color: C.muted, align: 'right' });
+    }
+    return P.output();
+  }
+
+  async function downloadPriceList() {
+    if (!activeServices().length && !state.catalog.length) { toast('Primero carga tus servicios y tu catálogo'); return; }
+    try {
+      const blob = priceListPdf();
+      const name = `lista_de_precios_${localDay(new Date().toISOString())}.pdf`;
+      const how = await VetDocs.save(blob, name, 'Lista de precios');
+      if (how === 'downloaded') toast(`⬇ ${name}`);
+    } catch (e) { console.error(e); toast('No se pudo generar la lista de precios', 3000); }
+  }
+
   /* ================= STOCK LOCAL ================= */
   // El stock del CSV no se modifica: se descuenta "momentáneamente" lo usado en boletas
   // guardadas (desde la última importación o reinicio) y lo que hay en la boleta en curso.
@@ -3208,6 +3348,7 @@ if (typeof document !== 'undefined') {
     $('#btn-svc-reset').addEventListener('click', clearServices);
     bindRulesEvents();
     $('#btn-svc-export').addEventListener('click', exportServicesCSV);
+    $$('[data-pricelist]').forEach((b) => b.addEventListener('click', downloadPriceList));
     $('#adm-search').addEventListener('input', renderAdminList);
     $$('#adm-filter .chip').forEach((c) => c.addEventListener('click', () => { admin.filter = c.dataset.f; renderAdminList(); }));
     $('#adm-new').addEventListener('click', () => openServiceEditor(null));
