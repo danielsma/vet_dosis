@@ -427,7 +427,7 @@ function lineSubtotal(line) { return Math.round(line.cantidad * line.precio); }
    ===================================================================== */
 const SERVICE_COLUMNS = ['codigo', 'orden', 'categoria', 'nombre', 'descripcion_incluye', 'se_cobra_aparte',
   'precio_con_iva', 'costo_directo_neto', 'incluye_traslado', 'tipo_cobro', 'aplica_descuento_combo',
-  'precio_desde', 'a_cotizar', 'recibe_recargo_horario', 'activo', 'notas_internas'];
+  'precio_desde', 'a_cotizar', 'recibe_recargo_horario', 'activo', 'notas_internas', 'condicion', 'valor'];
 const SERVICE_REQUIRED = ['codigo', 'nombre', 'precio_con_iva', 'tipo_cobro', 'activo'];
 const SERVICE_TIPOS = ['base', 'base_mascota_adicional', 'especial_con_visita', 'especial', 'adicional', 'sedacion', 'remoto'];
 
@@ -449,13 +449,20 @@ function buildServices(text) {
   const missing = SERVICE_REQUIRED.filter((c) => !header.includes(c));
   if (missing.length) throw new Error(`Faltan columnas en servicios.csv: ${missing.join(', ')}`);
   const col = (r, c) => { const i = header.indexOf(c); return i < 0 ? '' : String(r[i] == null ? '' : r[i]).trim(); };
-  const items = [], warnings = [], seen = new Set();
+  const items = [], warnings = [], seen = new Set(), ruleRows = [];
   rows.slice(1).forEach((r, k) => {
     const fila = k + 2;
     const codigo = col(r, 'codigo').toUpperCase();
+    if (!codigo && r.every((c) => !String(c || '').trim())) return;
     if (!codigo) { warnings.push(`Fila ${fila}: sin código, se omitió.`); return; }
     if (seen.has(codigo)) { warnings.push(`Fila ${fila}: código ${codigo} repetido, se omitió.`); return; }
     seen.add(codigo);
+    const tipoRaw = norm(col(r, 'tipo_cobro')).replace(/\s+/g, '_');
+    if (RULE_TIPOS.includes(tipoRaw)) {        // fila de descuento o recargo (no es un servicio)
+      ruleRows.push({ codigo, tipo: tipoRaw, nombre: col(r, 'nombre') || codigo, detalle: col(r, 'descripcion_incluye'),
+        condicion: col(r, 'condicion'), valor: col(r, 'valor'), precio: col(r, 'precio_con_iva'), activo: parseBool(col(r, 'activo'), true) });
+      return;
+    }
     const precioTxt = col(r, 'precio_con_iva');
     const precio = precioTxt === '' ? null : parsePrice(precioTxt);
     const aCotizar = parseBool(col(r, 'a_cotizar'));
@@ -482,13 +489,13 @@ function buildServices(text) {
       notas: col(r, 'notas_internas')                           // uso interno
     });
   });
-  if (!items.length) throw new Error('servicios.csv no tiene servicios válidos.');
+  if (!items.length && !ruleRows.length) throw new Error('servicios.csv no tiene servicios válidos.');
   items.sort((a, b) => a.orden - b.orden);
-  return { items, warnings };
+  return { items, warnings, ruleRows };
 }
 
 /** Lista de servicios → texto servicios.csv (mismas 16 columnas, separado por comas). */
-function servicesToCSV(items) {
+function servicesToCSV(items, rules) {
   const q = (v) => {
     const t = v == null ? '' : String(v);
     return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
@@ -498,7 +505,11 @@ function servicesToCSV(items) {
   items.forEach((s) => rows.push([
     s.codigo, s.orden, s.categoria, s.nombre, s.incluye, s.aparte,
     s.precio == null ? '' : s.precio, s.costo == null ? '' : s.costo, b(s.incluyeTraslado), s.tipo,
-    b(s.comboDesc), b(s.desde), b(s.aCotizar), b(s.recargoHorario), b(s.activo), s.notas
+    b(s.comboDesc), b(s.desde), b(s.aCotizar), b(s.recargoHorario), b(s.activo), s.notas, '', ''
+  ].map(q).join(',')));
+  if (rules) rulesToRows(rules).forEach((r) => rows.push([
+    r.codigo, r.orden, r.categoria, r.nombre, r.detalle, '', r.precio, '', 'false', r.tipo,
+    'false', 'false', 'false', 'false', b(r.activo), '', r.condicion, r.valor
   ].map(q).join(',')));
   return rows.join('\n') + '\n';
 }
@@ -664,6 +675,89 @@ function detectHorario(date, rules) {
   return t >= mins(c.sabDesde) && t < mins(c.sabHasta) ? { id: 'normal', motivo: 'sábado en horario' } : { id: 'extendido', motivo: 'sábado en la tarde' };
 }
 
+/* --- Reglas dentro de servicios.csv (filas con tipo_cobro regla_* / recargo_*) --- */
+const RULE_TIPOS = ['regla_combo', 'regla_mascota', 'regla_pack', 'regla_abono', 'regla_predefinido',
+  'recargo_horario', 'recargo_zona', 'regla_minimo', 'regla_lab'];
+
+/** Aplica las filas de reglas del CSV sobre unas reglas base (las secciones ausentes no cambian). */
+function applyRuleRows(base, rows) {
+  const R = mergeRules(cloneRules(base || DEFAULT_RULES));
+  const by = (t) => rows.filter((r) => r.tipo === t);
+  const act = (t) => by(t).filter((r) => r.activo);
+  const num = (v) => { const n = parseNum(String(v == null ? '' : v).replace(/[%$]/g, '')); return n == null ? 0 : n; };
+  if (by('regla_combo').length) {
+    R.combo.tramos = act('regla_combo').map((r) => ({ codigo: r.codigo, nombre: r.nombre, min: Math.round(num(r.condicion)), pct: num(r.valor) }))
+      .filter((t) => t.min > 0).sort((a, b) => a.min - b.min);
+    R.combo.activo = R.combo.tramos.length > 0;
+  }
+  if (by('regla_mascota').length) {
+    R.mascota.pares = act('regla_mascota').map((r) => ({ codigo: r.codigo, base: String(r.condicion).toUpperCase(), adicional: String(r.valor).toUpperCase() }));
+    R.mascota.activo = R.mascota.pares.length > 0;
+  }
+  if (by('regla_pack').length) {
+    R.packs.lista = act('regla_pack').map((r) => ({ codigo: r.codigo, nombre: r.nombre, componentes: codeList(r.condicion).join(', '), pack: String(r.valor).toUpperCase() }));
+    R.packs.activo = R.packs.lista.length > 0;
+  }
+  if (by('regla_abono').length) {
+    const r = act('regla_abono')[0];
+    R.abono = r ? { activo: true, codigo: String(r.condicion || 'R1').toUpperCase(), horas: num(r.valor) || 48, codigoRegla: r.codigo, nombre: r.nombre } : { ...R.abono, activo: false };
+  }
+  if (by('regla_predefinido').length) {
+    R.predefinidos = act('regla_predefinido').map((r) => {
+      const v = String(r.valor || '');
+      const isMonto = v.includes('$') || (!v.includes('%') && num(v) >= 100);
+      return { codigo: r.codigo, nombre: r.nombre, tipo: isMonto ? 'monto' : 'pct', valor: num(v), alcance: ['combo', 'servicios', 'total'].includes(norm(r.condicion)) ? norm(r.condicion) : 'total' };
+    });
+  }
+  if (by('recargo_horario').length) {
+    const hs = by('recargo_horario').map((r) => {
+      const id = ['normal', 'extendido', 'urgencia'].includes(norm(r.condicion)) ? norm(r.condicion) : String(r.codigo).toLowerCase();
+      return { id, codigo: r.codigo, nombre: r.nombre, detalle: r.detalle, pct: r.activo ? num(r.valor) : 0 };
+    });
+    if (!hs.some((h) => h.id === 'normal')) hs.unshift({ id: 'normal', nombre: 'Horario normal', detalle: '', pct: 0 });
+    R.horarios = hs;
+  }
+  if (by('recargo_zona').length) {
+    R.zonas = act('recargo_zona').map((r) => ({ id: r.codigo, codigo: r.codigo, nombre: r.nombre, detalle: r.detalle, monto: num(r.valor) || num(r.precio) }));
+  }
+  if (by('regla_minimo').length) {
+    const r = by('regla_minimo')[0];
+    R.minimo = { activo: !!r.activo, monto: num(r.valor) || num(r.precio) || R.minimo.monto, codigo: r.codigo, nombre: r.nombre };
+  }
+  if (by('regla_lab').length) {
+    const r = by('regla_lab')[0];
+    R.lab = { margen: r.activo ? num(r.valor) : 0, codigo: r.codigo, nombre: r.nombre };
+  }
+  return R;
+}
+
+/** Reglas → filas para exportar dentro de servicios.csv. */
+function rulesToRows(R) {
+  R = mergeRules(R);
+  const rows = [];
+  let orden = 9000;
+  const push = (o) => { orden += 10; rows.push({ orden, activo: true, detalle: '', precio: '', ...o }); };
+  (R.combo.tramos || []).forEach((t, i, a) => push({ codigo: t.codigo || `DC${t.min}`, categoria: 'Descuento', tipo: 'regla_combo',
+    nombre: t.nombre || `${t.min}${i === a.length - 1 ? ' o más' : ''} servicios adicionales`, detalle: 'Se cuenta cada servicio por mascota.', condicion: t.min, valor: t.pct, activo: R.combo.activo }));
+  (R.mascota.pares || []).forEach((p) => push({ codigo: p.codigo || `MASC-${p.base}`, categoria: 'Descuento', tipo: 'regla_mascota',
+    nombre: 'Más de una mascota', detalle: `Si se repite ${p.base}, la 2ª mascota se cobra como ${p.adicional}.`, condicion: p.base, valor: p.adicional, activo: R.mascota.activo }));
+  (R.packs.lista || []).forEach((p) => push({ codigo: p.codigo || `PACK-${p.pack}`, categoria: 'Descuento', tipo: 'regla_pack',
+    nombre: p.nombre || 'Pack', detalle: `${codeList(p.componentes).join(' + ')} juntos.`, condicion: codeList(p.componentes).join('+'), valor: p.pack, activo: R.packs.activo }));
+  push({ codigo: R.abono.codigoRegla || `ABONO-${R.abono.codigo}`, categoria: 'Descuento', tipo: 'regla_abono', nombre: R.abono.nombre || 'Teleconsulta abonable',
+    detalle: `Si agenda visita dentro de ${R.abono.horas} h tras la teleconsulta.`, condicion: R.abono.codigo, valor: R.abono.horas, activo: R.abono.activo });
+  (R.predefinidos || []).forEach((p, i) => push({ codigo: p.codigo || `PRED${i + 1}`, categoria: 'Descuento', tipo: 'regla_predefinido',
+    nombre: p.nombre, detalle: '', condicion: p.alcance || 'total', valor: p.tipo === 'monto' ? `$${p.valor}` : `${p.valor}%` }));
+  (R.horarios || []).forEach((h) => push({ codigo: h.codigo || ({ normal: 'REC-NORM', extendido: 'REC-EXT', urgencia: 'REC-URG' }[h.id] || String(h.id).toUpperCase()),
+    categoria: 'Recargo', tipo: 'recargo_horario', nombre: h.nombre, detalle: h.detalle || '', condicion: h.id, valor: h.pct }));
+  (R.zonas || []).forEach((z) => push({ codigo: z.codigo || String(z.id).toUpperCase(), categoria: 'Recargo', tipo: 'recargo_zona',
+    nombre: z.nombre, detalle: z.detalle || '', condicion: '', valor: z.monto }));
+  push({ codigo: R.minimo.codigo || 'MIN', categoria: 'Recargo', tipo: 'regla_minimo', nombre: R.minimo.nombre || 'Cargo mínimo por medicamento aplicado',
+    detalle: 'Si un medicamento aplicado cuesta menos, se cobra este mínimo.', condicion: '', valor: R.minimo.monto, activo: R.minimo.activo });
+  push({ codigo: R.lab.codigo || 'LAB', categoria: 'Recargo', tipo: 'regla_lab', nombre: R.lab.nombre || 'Margen exámenes de laboratorio',
+    detalle: 'Costo del laboratorio + este % de margen.', condicion: '', valor: R.lab.margen });
+  return rows;
+}
+
 /** Etiqueta de precio para listas. */
 function priceLabel(item) {
   const p = clp(item.precio);
@@ -749,7 +843,7 @@ if (typeof module !== 'undefined' && module.exports) {
     round, snap, clp, parseNum, parsePrice, parseCSV, decodeBytes, buildCatalog, getRange, stepFor,
     roundAdmin, stepAdmin, computeExact, appliedFromRounded, computeBilling, cobroText, lineSubtotal,
     fmtFixed, fmtSmart, priceLabel, nameHints, discountAmount, buildServices, servicePriceLabel,
-    sedationCodeForWeight, isBasicSupply, servicesToCSV, DEFAULT_RULES, mergeRules, computeTotals, detectHorario, comboTier, lineGross, discountLabel, lineStockUse, fmtBytes
+    sedationCodeForWeight, isBasicSupply, servicesToCSV, applyRuleRows, rulesToRows, DEFAULT_RULES, mergeRules, computeTotals, detectHorario, comboTier, lineGross, discountLabel, lineStockUse, fmtBytes
   };
 }
 
@@ -1580,11 +1674,18 @@ if (typeof document !== 'undefined') {
     if (!file) return;
     try {
       const r = buildServices(decodeBytes(await file.arrayBuffer()));
-      const meta = { fuente: 'importado', archivo: file.name, fecha: new Date().toISOString(), total: r.items.length, warnings: r.warnings };
-      await Store.set('services', { items: r.items, meta });
-      state.services = r.items; state.servMeta = meta;
-      renderServicesCard(); renderCatalogView();
-      toast(`Servicios reemplazados: ${r.items.length} (${r.items.filter((s) => s.activo).length} activos)`, 3500);
+      const meta = { fuente: 'importado', archivo: file.name, fecha: new Date().toISOString(), total: r.items.length, warnings: r.warnings, reglas: r.ruleRows.length };
+      if (r.items.length) {
+        await Store.set('services', { items: r.items, meta });
+        state.services = r.items; state.servMeta = meta;
+      }
+      if (r.ruleRows.length) {
+        state.rules = applyRuleRows(state.rules, r.ruleRows);
+        saveRules(true);
+      }
+      renderServicesView(); renderCatalogView();
+      toast([r.items.length ? `${r.items.length} servicios (${r.items.filter((s) => s.activo).length} activos)` : '',
+        r.ruleRows.length ? `${r.ruleRows.length} descuentos/recargos` : ''].filter(Boolean).join(' · ') + ' cargados', 3500);
     } catch (e) {
       toast(e.message || 'No se pudo leer servicios.csv', 4000);
     } finally { $('#svc-input').value = ''; }
@@ -1609,7 +1710,7 @@ if (typeof document !== 'undefined') {
       el.innerHTML = '<p class="muted" style="margin:0">Aún no hay servicios. Sube tu archivo <b>servicios.csv</b> con "Importar servicios.csv", o créalos uno a uno en "Configurar servicios".</p>';
     } else {
       el.innerHTML = `
-        <div><b>${tot}</b> servicios · <b>${act}</b> activos${tot - act ? ` · ${tot - act} inactivos` : ''}</div>
+        <div><b>${tot}</b> servicios · <b>${act}</b> activos${tot - act ? ` · ${tot - act} inactivos` : ''}${m.reglas ? ` · ${m.reglas} descuentos/recargos` : ''}</div>
         <div class="muted">${m.fuente === 'editado'
           ? `Configurado en este teléfono${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`
           : `Importado: ${esc(m.archivo || 'servicios.csv')}${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`}</div>
@@ -1756,7 +1857,7 @@ if (typeof document !== 'undefined') {
   }
 
   async function exportServicesCSV() {
-    const blob = new Blob(['﻿' + servicesToCSV(state.services)], { type: 'text/csv;charset=utf-8' });
+    const blob = new Blob(['﻿' + servicesToCSV(state.services, state.rules)], { type: 'text/csv;charset=utf-8' });
     const d = new Date();
     const name = `servicios_${localDay(d.toISOString())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
     try {
