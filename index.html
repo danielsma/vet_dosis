@@ -47,7 +47,7 @@
       <div id="calc-empty" class="card empty hidden">
         <p><strong>Aún no hay catálogo cargado.</strong></p>
         <p class="muted">Importa tu archivo .csv para comenzar a calcular dosis.</p>
-        <button type="button" class="btn primary" data-goto="catalogo">Ir a Catálogo / CSV</button>
+        <button type="button" class="btn primary" data-goto="config">Ir a Configuración</button>
       </div>
 
       <div id="search-card" class="card">
@@ -144,28 +144,16 @@
       </div>
     </section>
 
-    <!-- ===================== SERVICIOS ===================== -->
-    <section id="view-servicios" class="view" aria-label="Servicios, descuentos y recargos">
+    <!-- ===================== SERVICIOS (lo que se vende) ===================== -->
+    <section id="view-servicios" class="view" aria-label="Servicios, productos, descuentos y recargos">
+      <button type="button" class="btn outline pricelist-btn" data-pricelist>📄 Lista de precios para el tutor (PDF)</button>
       <div class="seg sub-tabs" id="svc-tabs" role="tablist">
         <button type="button" class="seg-btn active" data-stab="servicios" role="tab">Servicios</button>
+        <button type="button" class="seg-btn" data-stab="productos" role="tab">Productos</button>
         <button type="button" class="seg-btn" data-stab="descuentos" role="tab">Descuentos</button>
         <button type="button" class="seg-btn" data-stab="recargos" role="tab">Recargos</button>
       </div>
       <div data-stab-panel="servicios">
-      <div class="card">
-        <h2>Catálogo de servicios</h2>
-        <div id="svc-info" class="sync-info"></div>
-        <div class="row-2">
-          <button type="button" class="btn outline" id="btn-svc-export">⬇ Exportar servicios.csv</button>
-          <label class="btn outline file-btn">
-            <span>⬆ Importar servicios.csv</span>
-            <input id="svc-input" type="file" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
-          </label>
-        </div>
-        <button type="button" class="btn outline" data-pricelist style="margin-top:10px">📄 Lista de precios para el tutor (PDF)</button>
-        <button type="button" class="btn danger-outline hidden" id="btn-svc-reset" style="margin-top:10px">Quitar catálogo de servicios</button>
-      </div>
-
       <div class="card">
         <div class="card-title-row">
           <h2>Servicios</h2>
@@ -181,8 +169,31 @@
           <button type="button" class="chip" data-f="inactivos">Inactivos</button>
         </div>
         <p class="muted adm-help">Toca un servicio para editarlo. El interruptor lo activa o desactiva.</p>
+        <div id="svc-empty" class="empty-hint hidden">
+          <p class="muted">Aún no hay servicios. Importa tu servicios.csv en Configuración, o créalos con "＋ Nuevo servicio".</p>
+          <button type="button" class="btn outline" data-goto="config">Ir a Configuración</button>
+        </div>
         <ul id="adm-list" class="result-list dlg-list adm-list"></ul>
       </div>
+      </div>
+      <div data-stab-panel="productos" class="hidden">
+      <div class="card">
+        <div class="card-title-row">
+          <h2>Productos e inventario</h2>
+          <span id="cat-count" class="muted"></span>
+        </div>
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M10 4a6 6 0 1 0 3.87 10.59l4.27 4.27 1.41-1.41-4.27-4.27A6 6 0 0 0 10 4zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"/></svg>
+          <input id="cat-search" type="search" placeholder="Buscar producto…" autocomplete="off" aria-label="Filtrar catálogo">
+        </div>
+        <div id="prod-empty" class="empty-hint hidden">
+          <p class="muted">Aún no hay productos. Importa tu catálogo (.csv) en Configuración.</p>
+          <button type="button" class="btn outline" data-goto="config">Ir a Configuración</button>
+        </div>
+        <ul id="cat-list" class="cat-list"></ul>
+        <div id="stock-local" class="stock-local"></div>
+      </div>
+
       </div>
       <div data-stab-panel="descuentos" class="hidden"><div id="rules-desc"></div></div>
       <div data-stab-panel="recargos" class="hidden"><div id="rules-rec"></div></div>
@@ -209,34 +220,11 @@
       <ul id="hist-list" class="hist-list"></ul>
     </section>
 
-    <!-- ===================== CATÁLOGO / CSV ===================== -->
-    <section id="view-catalogo" class="view" aria-label="Catálogo">
+    <!-- ===================== CONFIGURACIÓN ===================== -->
+    <section id="view-config" class="view" aria-label="Configuración">
       <div class="card">
-        <h2>Catálogo</h2>
-        <div id="sync-info" class="sync-info"></div>
-        <label class="btn primary big file-btn">
-          ⬆ Importar / Actualizar Catálogo (.csv)
-          <input id="csv-input" type="file" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
-        </label>
-        <div id="import-warnings"></div>
-        <div id="stock-local" class="stock-local"></div>
-        <button type="button" class="btn outline" data-pricelist style="margin-top:12px">📄 Lista de precios para el tutor (PDF)</button>
-      </div>
-
-      <div class="card">
-        <div class="card-title-row">
-          <h2>Ítems</h2>
-          <span id="cat-count" class="muted"></span>
-        </div>
-        <div class="search-box">
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M10 4a6 6 0 1 0 3.87 10.59l4.27 4.27 1.41-1.41-4.27-4.27A6 6 0 0 0 10 4zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"/></svg>
-          <input id="cat-search" type="search" placeholder="Filtrar catálogo…" autocomplete="off" aria-label="Filtrar catálogo">
-        </div>
-        <ul id="cat-list" class="cat-list"></ul>
-      </div>
-
-      <div class="card">
-        <h2>Datos para la boleta (PDF)</h2>
+        <h2>Datos de la clínica</h2>
+        <p class="muted card-sub">Aparecen en las boletas, cotizaciones y la lista de precios.</p>
         <div class="form-grid">
           <label class="full">Clínica / profesional<input data-clinic="nombre" type="text" autocomplete="off" placeholder="Ej. Dra. Pía Farah · Veterinaria a domicilio"></label>
           <label>RUT<input data-clinic="rut" type="text" autocomplete="off" placeholder="12.345.678-9"></label>
@@ -256,13 +244,39 @@
       </div>
 
       <div class="card">
-        <div class="card-title-row">
-          <h2>Almacenamiento</h2>
-          <button type="button" class="link-btn" id="btn-storage-refresh">Recalcular</button>
+        <h2>Importar datos</h2>
+        <p class="muted card-sub">Sube aquí tus archivos. Al importar se reemplaza lo anterior.</p>
+        <div class="import-block">
+          <h3>📦 Productos e inventario <small class="muted">(catálogo .csv)</small></h3>
+            <div id="sync-info" class="sync-info"></div>
+            <label class="btn primary big file-btn">
+              ⬆ Importar catálogo de productos (.csv)
+              <input id="csv-input" type="file" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
+            </label>
+            <div id="import-warnings"></div>
+          <details class="csv-help">
+            <summary>Formato del catálogo (18 columnas, separador ;)</summary>
+            <code id="csv-columns"></code>
+          </details>
         </div>
-        <div id="storage-info" class="storage-info"><p class="muted">Calculando…</p></div>
+        <div class="import-block">
+          <h3>🩺 Servicios, descuentos y recargos <small class="muted">(servicios.csv)</small></h3>
+            <div id="svc-info" class="sync-info"></div>
+            <div class="row-2">
+              <button type="button" class="btn outline" id="btn-svc-export">⬇ Exportar servicios.csv</button>
+              <label class="btn outline file-btn">
+                <span>⬆ Importar servicios.csv</span>
+                <input id="svc-input" type="file" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
+              </label>
+            </div>
+            <button type="button" class="btn danger-outline hidden" id="btn-svc-reset" style="margin-top:10px">Quitar catálogo de servicios</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Respaldo de datos</h2>
         <div class="backup-box">
-          <div><b>Respaldo de datos</b> <span class="muted">· catálogo, historial, boleta, ajustes y logo</span></div>
+          <div class="muted">Guarda todo (catálogo, servicios, descuentos, historial, boleta, datos de la clínica y logo) en un archivo. Úsalo para cambiar de teléfono o por seguridad.</div>
           <div class="row-2">
             <button type="button" class="btn primary" id="btn-backup">⬇ Respaldar datos</button>
             <label class="btn outline file-btn">
@@ -271,10 +285,6 @@
             </label>
           </div>
           <p class="muted" id="backup-info"></p>
-        </div>
-        <div class="row-2">
-          <button type="button" class="btn outline" id="btn-clear-cache">Borrar caché offline</button>
-          <button type="button" class="btn danger-outline" id="btn-wipe">Eliminar base de datos…</button>
         </div>
       </div>
 
@@ -288,13 +298,21 @@
       </div>
 
       <div class="card">
+        <div class="card-title-row">
+          <h2>Almacenamiento</h2>
+          <button type="button" class="link-btn" id="btn-storage-refresh">Recalcular</button>
+        </div>
+        <div id="storage-info" class="storage-info"><p class="muted">Calculando…</p></div>
+        <div class="row-2">
+          <button type="button" class="btn outline" id="btn-clear-cache">Borrar caché offline</button>
+          <button type="button" class="btn danger-outline" id="btn-wipe">Eliminar base de datos…</button>
+        </div>
+      </div>
+
+      <div class="card">
         <h2>Aplicación</h2>
         <button type="button" class="btn outline hidden" id="btn-install">📲 Instalar en este teléfono</button>
         <ul class="info-list" id="app-info"></ul>
-        <details class="csv-help">
-          <summary>Formato CSV esperado (18 columnas, separador ;)</summary>
-          <code id="csv-columns"></code>
-        </details>
       </div>
     </section>
   </main>
@@ -312,17 +330,17 @@
       </span>
       <span>Boleta</span>
     </button>
-    <button type="button" class="nav-btn" data-view="servicios">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M10 3h4a2 2 0 0 1 2 2v1h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3V5a2 2 0 0 1 2-2zm0 3h4V5h-4v1zm1 5v2.5H8.5v2H11V18h2v-2.5h2.5v-2H13V11h-2z"/></svg>
-      <span>Servicios</span>
-    </button>
     <button type="button" class="nav-btn" data-view="historial">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M13 3a9 9 0 0 0-9 9H1l3.9 3.9L8.8 12H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8H12z"/></svg>
       <span>Historial</span>
     </button>
-    <button type="button" class="nav-btn" data-view="catalogo">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M4 4h16v4H4V4zm0 6h16v10H4V10zm4 3v2h8v-2H8z"/></svg>
-      <span>Catálogo</span>
+    <button type="button" class="nav-btn" data-view="servicios">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M10 3h4a2 2 0 0 1 2 2v1h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3V5a2 2 0 0 1 2-2zm0 3h4V5h-4v1zm1 5v2.5H8.5v2H11V18h2v-2.5h2.5v-2H13V11h-2z"/></svg>
+      <span>Servicios</span>
+    </button>
+    <button type="button" class="nav-btn" data-view="config">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94a7.07 7.07 0 0 0 .05-.94 7.07 7.07 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.84a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.67 8.48a.5.5 0 0 0 .12.64l2.03 1.58a7.4 7.4 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.6.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.04.24.25.42.49.42h3.84c.24 0 .45-.18.49-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>
+      <span>Configuración</span>
     </button>
   </nav>
 

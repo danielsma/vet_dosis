@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
@@ -1039,7 +1039,7 @@ if (typeof document !== 'undefined') {
     if (v === 'boleta') renderBoleta();
     if (v === 'historial') renderHistory();
     if (v === 'servicios') renderServicesView();
-    if (v === 'catalogo') renderCatalogView();
+    if (v === 'config') renderCatalogView();
   }
 
   function updateBadge(pulse) {
@@ -1751,7 +1751,10 @@ if (typeof document !== 'undefined') {
       (admin.filter === 'todos' || (admin.filter === 'activos' ? s.activo : !s.activo))
       && (!q || norm(`${s.codigo} ${s.nombre} ${s.categoria}`).includes(q)));
     const act = activeServices().length;
-    $('#adm-count').textContent = `${state.services.length} servicios · ${act} activos`;
+    $('#adm-count').textContent = state.services.length ? `${state.services.length} servicios · ${act} activos` : '';
+    $('#svc-empty').classList.toggle('hidden', state.services.length > 0);
+    $('#adm-list').classList.toggle('hidden', !state.services.length);
+    $('#adm-filter').classList.toggle('hidden', !state.services.length);
     let cat = null;
     $('#adm-list').innerHTML = list.length ? list.map((s) => {
       const head = s.categoria !== cat ? `<li class="svc-cat">${esc(s.categoria)}</li>` : '';
@@ -2144,6 +2147,7 @@ if (typeof document !== 'undefined') {
     $$('#svc-tabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.stab === svcTab));
     $$('[data-stab-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.stabPanel !== svcTab));
     if (svcTab === 'servicios') { renderServicesCard(); renderAdminList(); }
+    if (svcTab === 'productos') { renderCatList(); renderStockLocal(); }
     if (svcTab === 'descuentos') renderRulesDesc();
     if (svcTab === 'recargos') renderRulesRec();
   }
@@ -3036,6 +3040,7 @@ if (typeof document !== 'undefined') {
     const q = norm($('#cat-search').value);
     const list = state.catalog.filter((it) => !q || norm(it.nombre).includes(q) || norm(it.categoria).includes(q));
     $('#cat-count').textContent = state.catalog.length ? `${list.length} / ${state.catalog.length}` : '';
+    $('#prod-empty').classList.toggle('hidden', state.catalog.length > 0);
     $('#cat-list').innerHTML = list.map((it) => `
       <li>
         <div class="name">${esc(it.nombre)}</div>
@@ -3524,7 +3529,7 @@ if (typeof document !== 'undefined') {
     const on = navigator.onLine;
     p.textContent = on ? 'En línea' : 'Offline';
     p.className = 'pill ' + (on ? 'online' : 'offline');
-    if (state.view === 'catalogo') renderAppInfo();
+    if (state.view === 'config') renderAppInfo();
   }
 
   /* =====================================================================
@@ -3581,7 +3586,7 @@ if (typeof document !== 'undefined') {
         const ask = () => { if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('GET_VERSION'); };
         ask();
         navigator.serviceWorker.addEventListener('message', (ev) => {
-          if (ev.data && ev.data.type === 'VERSION') { swVersion = ev.data.version; if (state.view === 'catalogo') renderAppInfo(); }
+          if (ev.data && ev.data.type === 'VERSION') { swVersion = ev.data.version; if (state.view === 'config') renderAppInfo(); }
         });
         navigator.serviceWorker.addEventListener('controllerchange', () => {
           ask();
@@ -3636,7 +3641,7 @@ if (typeof document !== 'undefined') {
     renderBoleta();
     renderCatalogView();
     setupPWA();
-    if (!state.catalog.length) showView('catalogo');
+    if (!state.catalog.length) showView('config');
   }
 
   init();

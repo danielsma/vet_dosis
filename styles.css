@@ -648,7 +648,7 @@ fieldset.internal legend { font-size: .8rem; font-weight: 700; color: var(--warn
 .hl-row.rec span { color: var(--warn); }
 #disc-presets-wrap { margin-top: 8px; }
 #manual-kind { margin-bottom: 4px; }
-.seg.sub-tabs { display: grid; grid-template-columns: repeat(3, 1fr); }
+.seg.sub-tabs { display: grid; grid-template-columns: repeat(4, 1fr); }
 .seg.sub-tabs .seg-btn { min-width: 0; padding-left: 4px; padding-right: 4px; }
 @media (max-width: 560px) {
   .sum-table thead { display: none; }
@@ -659,3 +659,14 @@ fieldset.internal legend { font-size: .8rem; font-weight: 700; color: var(--warn
   .sum-table td:nth-child(2) { grid-column: 1 / -1; grid-row: 2; color: var(--muted); font-size: .84rem; }
   .sum-table td.num { grid-column: 2; grid-row: 1; color: var(--primary); }
 }
+
+/* v1.7: Servicios / Configuración */
+.pricelist-btn { width: 100%; margin: 0 0 10px; }
+.seg.sub-tabs .seg-btn { font-size: .86rem; }
+.card-sub { margin: -4px 0 10px; font-size: .86rem; }
+.import-block { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+.import-block:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
+.import-block h3 { margin: 0 0 8px; font-size: 1rem; }
+.import-block .file-btn.big { margin-top: 8px; }
+.empty-hint { text-align: center; padding: 8px 0; }
+.empty-hint .btn { margin-top: 4px; }
