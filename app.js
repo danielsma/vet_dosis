@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
@@ -427,7 +427,7 @@ function lineSubtotal(line) { return Math.round(line.cantidad * line.precio); }
    ===================================================================== */
 const SERVICE_COLUMNS = ['codigo', 'orden', 'categoria', 'nombre', 'descripcion_incluye', 'se_cobra_aparte',
   'precio_con_iva', 'costo_directo_neto', 'incluye_traslado', 'tipo_cobro', 'aplica_descuento_combo',
-  'precio_desde', 'a_cotizar', 'recibe_recargo_horario', 'activo', 'notas_internas'];
+  'precio_desde', 'a_cotizar', 'recibe_recargo_horario', 'activo', 'notas_internas', 'condicion', 'valor'];
 const SERVICE_REQUIRED = ['codigo', 'nombre', 'precio_con_iva', 'tipo_cobro', 'activo'];
 const SERVICE_TIPOS = ['base', 'base_mascota_adicional', 'especial_con_visita', 'especial', 'adicional', 'sedacion', 'remoto'];
 
@@ -449,13 +449,20 @@ function buildServices(text) {
   const missing = SERVICE_REQUIRED.filter((c) => !header.includes(c));
   if (missing.length) throw new Error(`Faltan columnas en servicios.csv: ${missing.join(', ')}`);
   const col = (r, c) => { const i = header.indexOf(c); return i < 0 ? '' : String(r[i] == null ? '' : r[i]).trim(); };
-  const items = [], warnings = [], seen = new Set();
+  const items = [], warnings = [], seen = new Set(), ruleRows = [];
   rows.slice(1).forEach((r, k) => {
     const fila = k + 2;
     const codigo = col(r, 'codigo').toUpperCase();
+    if (!codigo && r.every((c) => !String(c || '').trim())) return;
     if (!codigo) { warnings.push(`Fila ${fila}: sin código, se omitió.`); return; }
     if (seen.has(codigo)) { warnings.push(`Fila ${fila}: código ${codigo} repetido, se omitió.`); return; }
     seen.add(codigo);
+    const tipoRaw = norm(col(r, 'tipo_cobro')).replace(/\s+/g, '_');
+    if (RULE_TIPOS.includes(tipoRaw)) {        // fila de descuento o recargo (no es un servicio)
+      ruleRows.push({ codigo, tipo: tipoRaw, nombre: col(r, 'nombre') || codigo, detalle: col(r, 'descripcion_incluye'),
+        condicion: col(r, 'condicion'), valor: col(r, 'valor'), precio: col(r, 'precio_con_iva'), activo: parseBool(col(r, 'activo'), true) });
+      return;
+    }
     const precioTxt = col(r, 'precio_con_iva');
     const precio = precioTxt === '' ? null : parsePrice(precioTxt);
     const aCotizar = parseBool(col(r, 'a_cotizar'));
@@ -482,13 +489,13 @@ function buildServices(text) {
       notas: col(r, 'notas_internas')                           // uso interno
     });
   });
-  if (!items.length) throw new Error('servicios.csv no tiene servicios válidos.');
+  if (!items.length && !ruleRows.length) throw new Error('servicios.csv no tiene servicios válidos.');
   items.sort((a, b) => a.orden - b.orden);
-  return { items, warnings };
+  return { items, warnings, ruleRows };
 }
 
 /** Lista de servicios → texto servicios.csv (mismas 16 columnas, separado por comas). */
-function servicesToCSV(items) {
+function servicesToCSV(items, rules) {
   const q = (v) => {
     const t = v == null ? '' : String(v);
     return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
@@ -498,7 +505,11 @@ function servicesToCSV(items) {
   items.forEach((s) => rows.push([
     s.codigo, s.orden, s.categoria, s.nombre, s.incluye, s.aparte,
     s.precio == null ? '' : s.precio, s.costo == null ? '' : s.costo, b(s.incluyeTraslado), s.tipo,
-    b(s.comboDesc), b(s.desde), b(s.aCotizar), b(s.recargoHorario), b(s.activo), s.notas
+    b(s.comboDesc), b(s.desde), b(s.aCotizar), b(s.recargoHorario), b(s.activo), s.notas, '', ''
+  ].map(q).join(',')));
+  if (rules) rulesToRows(rules).forEach((r) => rows.push([
+    r.codigo, r.orden, r.categoria, r.nombre, r.detalle, '', r.precio, '', 'false', r.tipo,
+    'false', 'false', 'false', 'false', b(r.activo), '', r.condicion, r.valor
   ].map(q).join(',')));
   return rows.join('\n') + '\n';
 }
@@ -521,6 +532,231 @@ function sedationCodeForWeight(kg) {
 /** Insumos básicos ya incluidos en el precio de los servicios (nunca se cobran aparte). */
 const BASIC_SUPPLY_RE = /\b(jeringas?|agujas?|algod[oó]n|gasas?|guantes?|t[oó]rulas?)\b/i;
 function isBasicSupply(nombre) { return BASIC_SUPPLY_RE.test(String(nombre || '')); }
+
+/* =====================================================================
+   DESCUENTOS Y RECARGOS — reglas configurables y motor de cálculo
+   ===================================================================== */
+const DEFAULT_RULES = {
+  version: 1,
+  combo: { activo: true, auto: false, tramos: [{ min: 2, pct: 10 }, { min: 3, pct: 15 }] },
+  mascota: { activo: true, pares: [{ base: 'B1', adicional: 'B4C' }, { base: 'B2', adicional: 'B4C' }, { base: 'B3', adicional: 'B4P' }] },
+  packs: { activo: true, lista: [{ nombre: 'Pack higiene', pack: 'H4', componentes: 'H1, H2, H3' }] },
+  abono: { activo: true, codigo: 'R1', horas: 48 },
+  predefinidos: [],
+  horarios: [
+    { id: 'normal', nombre: 'Horario normal', detalle: 'Lun–vie 9:00–19:00 / Sáb 10:00–14:00', pct: 0 },
+    { id: 'extendido', nombre: 'Horario extendido', detalle: 'Lun–vie fuera de horario y sábado en la tarde. Solo sobre la visita.', pct: 25 },
+    { id: 'urgencia', nombre: 'Urgencia', detalle: 'Noche, domingo y festivos. Solo sobre la visita.', pct: 50 }
+  ],
+  horarioCfg: { sugerir: true, lvDesde: '09:00', lvHasta: '19:00', sabDesde: '10:00', sabHasta: '14:00', nocheDesde: '21:00', nocheHasta: '08:00' },
+  zonas: [
+    { id: 'z1', nombre: 'Zona 1', detalle: 'Concepción, Chiguayante (1 vez por visita).', monto: 5000 },
+    { id: 'z2', nombre: 'Zona 2', detalle: 'Coronel, Hualqui, Talcahuano, Hualpén (1 vez por visita).', monto: 8000 }
+  ],
+  minimo: { activo: true, monto: 1500 },
+  lab: { margen: 30 }
+};
+
+function cloneRules(r) { return JSON.parse(JSON.stringify(r)); }
+
+/** Completa reglas guardadas con los valores por defecto que falten. */
+function mergeRules(saved) {
+  const d = cloneRules(DEFAULT_RULES);
+  if (!saved || typeof saved !== 'object') return d;
+  const out = { ...d, ...saved };
+  ['combo', 'mascota', 'packs', 'abono', 'horarioCfg', 'minimo', 'lab'].forEach((k) => { out[k] = { ...d[k], ...(saved[k] || {}) }; });
+  ['predefinidos', 'horarios', 'zonas'].forEach((k) => { if (!Array.isArray(out[k])) out[k] = d[k]; });
+  if (!Array.isArray(out.combo.tramos)) out.combo.tramos = d.combo.tramos;
+  if (!Array.isArray(out.mascota.pares)) out.mascota.pares = d.mascota.pares;
+  if (!Array.isArray(out.packs.lista)) out.packs.lista = d.packs.lista;
+  return out;
+}
+
+function codeList(txt) { return String(txt || '').toUpperCase().split(/[\s,;+]+/).filter(Boolean); }
+
+/** Tramo de descuento combo para N servicios adicionales (o null). */
+function comboTier(count, rules) {
+  if (!rules || !rules.combo || !rules.combo.activo) return null;
+  const t = rules.combo.tramos.filter((x) => x.min > 0 && x.pct > 0 && count >= x.min).sort((a, b) => b.min - a.min)[0];
+  return t || null;
+}
+
+const isVisitLine = (l) => !!(l.svc && (l.svc.tipo === 'base' || l.svc.tipo === 'especial_con_visita'));
+
+/** Monto bruto de una línea (con cargo mínimo por medicamento aplicado). */
+function lineGross(l, rules) {
+  if (l.incluido) return 0;
+  if (l.aCotizar && !l.precio) return 0;
+  const raw = lineSubtotal(l);
+  const m = rules && rules.minimo;
+  if (m && m.activo && m.monto > 0 && l.origen === 'calc' && l.categoria === 'medicamento' && raw < m.monto) return m.monto;
+  return raw;
+}
+
+/**
+ * Calcula la boleta: brutos, descuento combo, recargos, abono y descuento manual.
+ * aj = { combo: true|false|null, horario: id, zona: id|null, abono: {monto, nombre, ref}|null }
+ */
+function computeTotals(lines, rules, aj = {}, manual = null) {
+  rules = rules || DEFAULT_RULES;
+  const info = new Map();
+  let gross = 0;
+  lines.forEach((l) => {
+    const a = lineGross(l, rules);
+    info.set(l.uid, { amount: a, disc: 0, minimo: a > lineSubtotal(l) && !l.incluido, net: a });
+    gross += a;
+  });
+
+  // Descuento combo (servicios marcados "aplica descuento combo"; cada servicio cuenta por mascota/cantidad)
+  const comboLines = lines.filter((l) => l.svc && l.svc.comboDesc && info.get(l.uid).amount > 0);
+  const comboCount = comboLines.reduce((s, l) => s + (Number(l.cantidad) || 0), 0);
+  const tier = comboTier(comboCount, rules);
+  const comboApplied = !!tier && (aj.combo === true || (rules.combo.auto && aj.combo !== false));
+  let comboMonto = 0;
+  if (tier) comboLines.forEach((l) => {
+    const i = info.get(l.uid);
+    const d = Math.round((i.amount * tier.pct) / 100);
+    i.discPotential = d;
+    if (comboApplied) { i.disc = d; i.net = i.amount - d; comboMonto += d; }
+  });
+  const comboPotential = tier ? comboLines.reduce((s, l) => s + info.get(l.uid).discPotential, 0) : 0;
+
+  // Recargo horario: solo sobre servicios con "recibe recargo horario" (la visita)
+  const h = (rules.horarios || []).find((x) => x.id === aj.horario) || null;
+  const visitBase = lines.filter((l) => l.svc && l.svc.recargoHorario).reduce((s, l) => s + info.get(l.uid).amount, 0);
+  const horarioMonto = h && h.pct > 0 ? Math.round((visitBase * h.pct) / 100) : 0;
+
+  // Recargo por zona: monto fijo, 1 vez por visita
+  const z = aj.zona ? (rules.zonas || []).find((x) => x.id === aj.zona) || null : null;
+  const zonaMonto = z ? Math.max(0, Math.round(z.monto || 0)) : 0;
+
+  // Abono (p. ej. teleconsulta R1 dentro de 48 h)
+  const abonoMonto = aj.abono && aj.abono.monto > 0 ? Math.round(aj.abono.monto) : 0;
+
+  // Descuento manual / predefinido (no aplica sobre recargos)
+  let manualBase = gross - comboMonto;
+  const alc = manual && manual.alcance;
+  if (alc === 'servicios') manualBase = lines.filter((l) => l.svc).reduce((s, l) => s + info.get(l.uid).net, 0);
+  else if (alc === 'combo') manualBase = comboLines.reduce((s, l) => s + info.get(l.uid).net, 0);
+  manualBase = Math.max(0, manualBase - (alc ? 0 : Math.min(abonoMonto, manualBase)));
+  const manualMonto = discountAmount(manualBase, manual);
+
+  const ajustes = [];
+  if (comboApplied && comboMonto > 0) ajustes.push({ tipo: 'combo', nombre: `Descuento ${comboCount} servicios adicionales (${tier.pct}%)`, monto: -comboMonto });
+  if (horarioMonto > 0) ajustes.push({ tipo: 'horario', nombre: `Recargo ${h.nombre.toLowerCase()} (+${h.pct}% sobre la visita)`, monto: horarioMonto });
+  if (zonaMonto > 0) ajustes.push({ tipo: 'zona', nombre: `Recargo ${z.nombre}${z.detalle ? '' : ''}`, monto: zonaMonto });
+  if (abonoMonto > 0) ajustes.push({ tipo: 'abono', nombre: aj.abono.nombre || 'Abono', monto: -abonoMonto, ref: aj.abono.ref || null });
+  if (manualMonto > 0) ajustes.push({ tipo: 'manual', nombre: `Descuento ${discountLabel(manual)}${manual.motivo ? ` · ${manual.motivo}` : ''}`, monto: -manualMonto });
+
+  const total = Math.max(0, ajustes.reduce((s, a) => s + a.monto, gross));
+  return {
+    info, gross, total, ajustes,
+    combo: { count: comboCount, tier, applied: comboApplied, monto: comboMonto, potential: comboPotential, lines: comboLines },
+    horario: { regla: h, base: visitBase, monto: horarioMonto },
+    zona: { regla: z, monto: zonaMonto },
+    abono: abonoMonto,
+    manual: { base: manualBase, monto: manualMonto },
+    hasVisit: lines.some(isVisitLine)
+  };
+}
+
+/** Horario sugerido según día y hora: 'normal' | 'extendido' | 'urgencia'. */
+function detectHorario(date, rules) {
+  const c = (rules && rules.horarioCfg) || DEFAULT_RULES.horarioCfg;
+  const mins = (t) => { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+  const d = date instanceof Date ? date : new Date(date);
+  const dow = d.getDay(); // 0 domingo
+  const t = d.getHours() * 60 + d.getMinutes();
+  const nd = mins(c.nocheDesde), nh = mins(c.nocheHasta);
+  const night = nd > nh ? (t >= nd || t < nh) : (t >= nd && t < nh);
+  if (dow === 0) return { id: 'urgencia', motivo: 'domingo' };
+  if (night) return { id: 'urgencia', motivo: 'noche' };
+  if (dow >= 1 && dow <= 5) return t >= mins(c.lvDesde) && t < mins(c.lvHasta) ? { id: 'normal', motivo: 'horario hábil' } : { id: 'extendido', motivo: 'fuera de horario' };
+  return t >= mins(c.sabDesde) && t < mins(c.sabHasta) ? { id: 'normal', motivo: 'sábado en horario' } : { id: 'extendido', motivo: 'sábado en la tarde' };
+}
+
+/* --- Reglas dentro de servicios.csv (filas con tipo_cobro regla_* / recargo_*) --- */
+const RULE_TIPOS = ['regla_combo', 'regla_mascota', 'regla_pack', 'regla_abono', 'regla_predefinido',
+  'recargo_horario', 'recargo_zona', 'regla_minimo', 'regla_lab'];
+
+/** Aplica las filas de reglas del CSV sobre unas reglas base (las secciones ausentes no cambian). */
+function applyRuleRows(base, rows) {
+  const R = mergeRules(cloneRules(base || DEFAULT_RULES));
+  const by = (t) => rows.filter((r) => r.tipo === t);
+  const act = (t) => by(t).filter((r) => r.activo);
+  const num = (v) => { const n = parseNum(String(v == null ? '' : v).replace(/[%$]/g, '')); return n == null ? 0 : n; };
+  if (by('regla_combo').length) {
+    R.combo.tramos = act('regla_combo').map((r) => ({ codigo: r.codigo, nombre: r.nombre, min: Math.round(num(r.condicion)), pct: num(r.valor) }))
+      .filter((t) => t.min > 0).sort((a, b) => a.min - b.min);
+    R.combo.activo = R.combo.tramos.length > 0;
+  }
+  if (by('regla_mascota').length) {
+    R.mascota.pares = act('regla_mascota').map((r) => ({ codigo: r.codigo, base: String(r.condicion).toUpperCase(), adicional: String(r.valor).toUpperCase() }));
+    R.mascota.activo = R.mascota.pares.length > 0;
+  }
+  if (by('regla_pack').length) {
+    R.packs.lista = act('regla_pack').map((r) => ({ codigo: r.codigo, nombre: r.nombre, componentes: codeList(r.condicion).join(', '), pack: String(r.valor).toUpperCase() }));
+    R.packs.activo = R.packs.lista.length > 0;
+  }
+  if (by('regla_abono').length) {
+    const r = act('regla_abono')[0];
+    R.abono = r ? { activo: true, codigo: String(r.condicion || 'R1').toUpperCase(), horas: num(r.valor) || 48, codigoRegla: r.codigo, nombre: r.nombre } : { ...R.abono, activo: false };
+  }
+  if (by('regla_predefinido').length) {
+    R.predefinidos = act('regla_predefinido').map((r) => {
+      const v = String(r.valor || '');
+      const isMonto = v.includes('$') || (!v.includes('%') && num(v) >= 100);
+      return { codigo: r.codigo, nombre: r.nombre, tipo: isMonto ? 'monto' : 'pct', valor: num(v), alcance: ['combo', 'servicios', 'total'].includes(norm(r.condicion)) ? norm(r.condicion) : 'total' };
+    });
+  }
+  if (by('recargo_horario').length) {
+    const hs = by('recargo_horario').map((r) => {
+      const id = ['normal', 'extendido', 'urgencia'].includes(norm(r.condicion)) ? norm(r.condicion) : String(r.codigo).toLowerCase();
+      return { id, codigo: r.codigo, nombre: r.nombre, detalle: r.detalle, pct: r.activo ? num(r.valor) : 0 };
+    });
+    if (!hs.some((h) => h.id === 'normal')) hs.unshift({ id: 'normal', nombre: 'Horario normal', detalle: '', pct: 0 });
+    R.horarios = hs;
+  }
+  if (by('recargo_zona').length) {
+    R.zonas = act('recargo_zona').map((r) => ({ id: r.codigo, codigo: r.codigo, nombre: r.nombre, detalle: r.detalle, monto: num(r.valor) || num(r.precio) }));
+  }
+  if (by('regla_minimo').length) {
+    const r = by('regla_minimo')[0];
+    R.minimo = { activo: !!r.activo, monto: num(r.valor) || num(r.precio) || R.minimo.monto, codigo: r.codigo, nombre: r.nombre };
+  }
+  if (by('regla_lab').length) {
+    const r = by('regla_lab')[0];
+    R.lab = { margen: r.activo ? num(r.valor) : 0, codigo: r.codigo, nombre: r.nombre };
+  }
+  return R;
+}
+
+/** Reglas → filas para exportar dentro de servicios.csv. */
+function rulesToRows(R) {
+  R = mergeRules(R);
+  const rows = [];
+  let orden = 9000;
+  const push = (o) => { orden += 10; rows.push({ orden, activo: true, detalle: '', precio: '', ...o }); };
+  (R.combo.tramos || []).forEach((t, i, a) => push({ codigo: t.codigo || `DC${t.min}`, categoria: 'Descuento', tipo: 'regla_combo',
+    nombre: t.nombre || `${t.min}${i === a.length - 1 ? ' o más' : ''} servicios adicionales`, detalle: 'Se cuenta cada servicio por mascota.', condicion: t.min, valor: t.pct, activo: R.combo.activo }));
+  (R.mascota.pares || []).forEach((p) => push({ codigo: p.codigo || `MASC-${p.base}`, categoria: 'Descuento', tipo: 'regla_mascota',
+    nombre: 'Más de una mascota', detalle: `Si se repite ${p.base}, la 2ª mascota se cobra como ${p.adicional}.`, condicion: p.base, valor: p.adicional, activo: R.mascota.activo }));
+  (R.packs.lista || []).forEach((p) => push({ codigo: p.codigo || `PACK-${p.pack}`, categoria: 'Descuento', tipo: 'regla_pack',
+    nombre: p.nombre || 'Pack', detalle: `${codeList(p.componentes).join(' + ')} juntos.`, condicion: codeList(p.componentes).join('+'), valor: p.pack, activo: R.packs.activo }));
+  push({ codigo: R.abono.codigoRegla || `ABONO-${R.abono.codigo}`, categoria: 'Descuento', tipo: 'regla_abono', nombre: R.abono.nombre || 'Teleconsulta abonable',
+    detalle: `Si agenda visita dentro de ${R.abono.horas} h tras la teleconsulta.`, condicion: R.abono.codigo, valor: R.abono.horas, activo: R.abono.activo });
+  (R.predefinidos || []).forEach((p, i) => push({ codigo: p.codigo || `PRED${i + 1}`, categoria: 'Descuento', tipo: 'regla_predefinido',
+    nombre: p.nombre, detalle: '', condicion: p.alcance || 'total', valor: p.tipo === 'monto' ? `$${p.valor}` : `${p.valor}%` }));
+  (R.horarios || []).forEach((h) => push({ codigo: h.codigo || ({ normal: 'REC-NORM', extendido: 'REC-EXT', urgencia: 'REC-URG' }[h.id] || String(h.id).toUpperCase()),
+    categoria: 'Recargo', tipo: 'recargo_horario', nombre: h.nombre, detalle: h.detalle || '', condicion: h.id, valor: h.pct }));
+  (R.zonas || []).forEach((z) => push({ codigo: z.codigo || String(z.id).toUpperCase(), categoria: 'Recargo', tipo: 'recargo_zona',
+    nombre: z.nombre, detalle: z.detalle || '', condicion: '', valor: z.monto }));
+  push({ codigo: R.minimo.codigo || 'MIN', categoria: 'Recargo', tipo: 'regla_minimo', nombre: R.minimo.nombre || 'Cargo mínimo por medicamento aplicado',
+    detalle: 'Si un medicamento aplicado cuesta menos, se cobra este mínimo.', condicion: '', valor: R.minimo.monto, activo: R.minimo.activo });
+  push({ codigo: R.lab.codigo || 'LAB', categoria: 'Recargo', tipo: 'regla_lab', nombre: R.lab.nombre || 'Margen exámenes de laboratorio',
+    detalle: 'Costo del laboratorio + este % de margen.', condicion: '', valor: R.lab.margen });
+  return rows;
+}
 
 /** Etiqueta de precio para listas. */
 function priceLabel(item) {
@@ -607,7 +843,7 @@ if (typeof module !== 'undefined' && module.exports) {
     round, snap, clp, parseNum, parsePrice, parseCSV, decodeBytes, buildCatalog, getRange, stepFor,
     roundAdmin, stepAdmin, computeExact, appliedFromRounded, computeBilling, cobroText, lineSubtotal,
     fmtFixed, fmtSmart, priceLabel, nameHints, discountAmount, buildServices, servicePriceLabel,
-    sedationCodeForWeight, isBasicSupply, servicesToCSV, discountLabel, lineStockUse, fmtBytes
+    sedationCodeForWeight, isBasicSupply, servicesToCSV, applyRuleRows, rulesToRows, DEFAULT_RULES, mergeRules, computeTotals, detectHorario, comboTier, lineGross, discountLabel, lineStockUse, fmtBytes
   };
 }
 
@@ -720,10 +956,12 @@ if (typeof document !== 'undefined') {
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+  const newAjustes = () => ({ combo: null, horario: 'normal', zona: null, abono: null, no: {} });
   const newBoleta = () => ({
     creada: new Date().toISOString(),
     header: { paciente: '', tutor: '', notas: '' },
     descuento: { tipo: 'pct', valor: 0, motivo: '' },
+    ajustes: newAjustes(),
     lines: []
   });
 
@@ -735,6 +973,7 @@ if (typeof document !== 'undefined') {
     boleta: newBoleta(),
     history: [],         // boletas finalizadas (más reciente primero)
     logo: null,          // { dataUrl (JPEG), width, height } para el PDF
+    rules: mergeRules(null), // descuentos y recargos configurables
     services: [],        // catálogo único de servicios (servicios.csv)
     servMeta: null,
     calc: { itemId: null, dose: null, rounded: null, qty: 1, filter: 'todos', showResults: true },
@@ -799,6 +1038,7 @@ if (typeof document !== 'undefined') {
     window.scrollTo({ top: 0 });
     if (v === 'boleta') renderBoleta();
     if (v === 'historial') renderHistory();
+    if (v === 'servicios') renderServicesView();
     if (v === 'catalogo') renderCatalogView();
   }
 
@@ -1119,9 +1359,26 @@ if (typeof document !== 'undefined') {
     line.cantidad = v;
   }
 
-  function boletaSubtotal(b = state.boleta) { return b.lines.reduce((s, l) => s + lineSubtotal(l), 0); }
-  function boletaDiscount(b = state.boleta) { return discountAmount(boletaSubtotal(b), b.descuento); }
-  function boletaTotal(b = state.boleta) { return boletaSubtotal(b) - boletaDiscount(b); }
+  function boletaAj(b = state.boleta) {
+    if (!b.ajustes) b.ajustes = newAjustes();
+    if (!b.ajustes.no) b.ajustes.no = {};
+    return b.ajustes;
+  }
+  function boletaCalc(b = state.boleta) { return computeTotals(b.lines, state.rules, boletaAj(b), b.descuento); }
+  function boletaSubtotal(b = state.boleta) { return boletaCalc(b).gross; }
+  function boletaDiscount(b = state.boleta) { return boletaCalc(b).manual.monto; }
+  function boletaTotal(b = state.boleta) { return boletaCalc(b).total; }
+
+  /** Monto de una línea de un registro guardado (o de la boleta en curso). */
+  function recLineAmount(l) { return l.sub != null ? l.sub : lineGross(l, state.rules); }
+  function recLineNet(l) { return recLineAmount(l) - (l.disc || 0); }
+  /** Ajustes (descuentos, recargos, abonos) de un registro; compatible con boletas antiguas. */
+  function recAjustes(r) {
+    if (Array.isArray(r.ajustes)) return r.ajustes;
+    return r.descuentoMonto > 0
+      ? [{ tipo: 'manual', nombre: `Descuento ${discountLabel(r.descuento)}${r.descuento && r.descuento.motivo ? ` · ${r.descuento.motivo}` : ''}`, monto: -r.descuentoMonto }] : [];
+  }
+  const fmtAj = (m) => (m < 0 ? `−${clp(-m)}` : `+${clp(m)}`);
 
   function especieLabel() { return state.settings.especie === 'gato' ? 'Gato' : 'Perro'; }
 
@@ -1150,26 +1407,140 @@ if (typeof document !== 'undefined') {
     if (document.activeElement !== mot) mot.value = d.motivo || '';
     $$('#disc-quick .chip').forEach((c) => {
       const q = Number(c.dataset.quick);
-      c.classList.toggle('active', q === 0 ? !(d.valor > 0) : (d.tipo === 'pct' && d.valor === q));
+      c.classList.toggle('active', q === 0 ? !(d.valor > 0) : (d.tipo === 'pct' && d.valor === q && !d.alcance));
     });
-    const sub = boletaSubtotal();
-    const amt = boletaDiscount();
+    const presets = state.rules.predefinidos || [];
+    $('#disc-presets').innerHTML = presets.length
+      ? presets.map((p, i) => `<button type="button" class="chip${d.preset === i && d.valor > 0 ? ' active' : ''}" data-preset="${i}">${esc(p.nombre || 'Descuento')} · ${esc(p.tipo === 'monto' ? clp(p.valor) : `${fmtSmart(p.valor)}%`)}</button>`).join('')
+      : '';
+    $('#disc-presets-wrap').classList.toggle('hidden', !presets.length);
+    const T = boletaCalc();
+    const sub = T.manual.base;
+    const amt = T.manual.monto;
     const over = d.tipo === 'pct' ? d.valor > 100 : d.valor > sub && sub > 0;
-    $('#discount-info').textContent = amt > 0 ? `− ${clp(amt)}` : '';
+    const alcTxt = { combo: 'sobre servicios con descuento combo', servicios: 'sobre los servicios' }[d.alcance] || '';
+    $('#discount-info').textContent = amt > 0 ? `− ${clp(amt)}${alcTxt ? ` (${alcTxt})` : ''}` : '';
     $('#discount-card').classList.toggle('has-disc', amt > 0);
     inp.closest('.disc-field').classList.toggle('invalid', !!over);
   }
 
-  function renderTotals() {
-    const sub = boletaSubtotal();
-    const amt = boletaDiscount();
-    $('#total').textContent = clp(sub - amt);
-    $('#total-detail').textContent = amt > 0 ? `Subtotal ${clp(sub)} · Desc. ${discountLabel(state.boleta.descuento)} −${clp(amt)}` : '';
+  function renderTotals(T = boletaCalc()) {
+    $('#total').textContent = clp(T.total);
+    const neg = T.ajustes.filter((a) => a.monto < 0).reduce((s, a) => s - a.monto, 0);
+    const pos = T.ajustes.filter((a) => a.monto > 0).reduce((s, a) => s + a.monto, 0);
+    $('#total-detail').textContent = T.ajustes.length
+      ? [`Subtotal ${clp(T.gross)}`, neg ? `Descuentos −${clp(neg)}` : '', pos ? `Recargos +${clp(pos)}` : ''].filter(Boolean).join(' · ') : '';
     $('#btn-finalize').disabled = state.boleta.lines.length === 0;
+  }
+
+  /* --- Detección de descuentos y recargos --- */
+  function findAbono() {
+    const R = state.rules.abono;
+    if (!R || !R.activo) return null;
+    const code = String(R.codigo || '').toUpperCase();
+    if (!code) return null;
+    const lr = state.boleta.lines.find((l) => l.svc && l.svc.codigo === code);
+    if (lr) return { monto: lineGross(lr, state.rules), nombre: `Abono ${lr.nombre} (${code})`, ref: null };
+    const pac = norm(state.boleta.header.paciente);
+    if (!pac) return null;
+    const lim = Date.now() - (Number(R.horas) || 48) * 3600e3;
+    for (const r of state.history) {
+      if (new Date(r.fecha).getTime() < lim) continue;
+      if (norm(r.header && r.header.paciente) !== pac) continue;
+      const l = r.lines.find((x) => x.svc && x.svc.codigo === code);
+      if (!l) continue;
+      if (state.history.some((x) => recAjustes(x).some((a) => a.ref === r.id))) continue;
+      return { monto: recLineNet(l), nombre: `Abono ${l.nombre} del ${fmtDateTime(r.fecha)} (${code})`, ref: r.id };
+    }
+    return null;
+  }
+
+  function boletaSuggestions(T) {
+    const b = state.boleta, aj = boletaAj(b), R = state.rules, out = [];
+    if (T.combo.tier && !T.combo.applied && !aj.no[`combo:${T.combo.tier.pct}`]) {
+      const names = [...new Set(T.combo.lines.map((l) => l.nombre))];
+      out.push({ key: `combo:${T.combo.tier.pct}`, kind: 'desc', titulo: `${T.combo.count} servicios adicionales`,
+        detalle: `${T.combo.tier.pct}% en ${names.join(', ')} · ahorro ${clp(T.combo.potential)}`, accion: 'Incluir' });
+    }
+    if (R.packs.activo) (R.packs.lista || []).forEach((p, i) => {
+      const comps = codeList(p.componentes);
+      const pk = serviceByCode(p.pack);
+      if (!pk || !pk.activo || pk.precio == null || comps.length < 2) return;
+      const ls = comps.map((c) => b.lines.find((l) => l.svc && l.svc.codigo === c));
+      if (ls.some((x) => !x)) return;
+      const k = Math.min(...ls.map((l) => Math.max(1, Math.round(l.cantidad))));
+      const before = ls.reduce((s2, l) => s2 + Math.round((T.info.get(l.uid).amount / l.cantidad) * k), 0);
+      const after = pk.precio * k;
+      if (after >= before || aj.no[`pack:${i}`]) return;
+      out.push({ key: `pack:${i}`, kind: 'desc', titulo: p.nombre || pk.nombre,
+        detalle: `${comps.join(' + ')} (${clp(before)}) → ${pk.codigo} ${clp(after)} · ahorro ${clp(before - after)}`, accion: 'Reemplazar' });
+    });
+    if (R.horarioCfg.sugerir && T.hasVisit) {
+      const det = detectHorario(new Date(), R);
+      const h = (R.horarios || []).find((x) => x.id === det.id);
+      if (h && h.pct > 0 && aj.horario !== det.id && !aj.no[`horario:${det.id}`]) {
+        out.push({ key: `horario:${det.id}`, kind: 'rec', titulo: `${h.nombre} (${det.motivo})`,
+          detalle: `+${fmtSmart(h.pct)}% sobre la visita · +${clp(Math.round((T.horario.base * h.pct) / 100))}`, accion: 'Incluir' });
+      }
+    }
+    if (T.hasVisit && !aj.abono && !aj.no.abono) {
+      const a = findAbono();
+      if (a && a.monto > 0) out.push({ key: 'abono', kind: 'desc', titulo: 'Teleconsulta abonable', detalle: `${a.nombre} · −${clp(a.monto)}`, accion: 'Incluir', data: a });
+    }
+    return out;
+  }
+
+  let lastSuggestions = [];
+  function renderAdjust(T) {
+    const aj = boletaAj(), R = state.rules;
+    const sug = boletaSuggestions(T);
+    lastSuggestions = sug;
+    $('#suggestions').innerHTML = sug.map((x) => `
+      <div class="sug sug-${x.kind}" data-sug="${esc(x.key)}">
+        <div class="sug-text"><b>${x.kind === 'rec' ? 'Aplica recargo por' : 'Aplica descuento por'}: ${esc(x.titulo)}</b><span>${esc(x.detalle)}</span><span class="sug-q">¿Desea incluirlo?</span></div>
+        <div class="sug-actions">
+          <button type="button" class="btn primary" data-sug-act="yes">${esc(x.accion)}</button>
+          <button type="button" class="btn outline" data-sug-act="no">No</button>
+        </div>
+      </div>`).join('');
+    $('#adj-horario').innerHTML = (R.horarios || []).map((h) =>
+      `<button type="button" class="chip${aj.horario === h.id ? ' active' : ''}" data-horario="${esc(h.id)}">${esc(h.nombre)}${h.pct > 0 ? ` +${esc(fmtSmart(h.pct))}%` : ''}</button>`).join('');
+    $('#adj-zona').innerHTML = `<button type="button" class="chip${!aj.zona ? ' active' : ''}" data-zona="">Sin recargo</button>`
+      + (R.zonas || []).map((z) => `<button type="button" class="chip${aj.zona === z.id ? ' active' : ''}" data-zona="${esc(z.id)}" title="${esc(z.detalle || '')}">${esc(z.nombre)} +${esc(clp(z.monto || 0))}</button>`).join('');
+    const rows = T.ajustes.filter((a) => a.tipo !== 'manual');
+    $('#adj-applied').innerHTML = rows.length ? `<ul class="adj-list">${rows.map((a) => `
+      <li><span>${esc(a.nombre)}</span><b class="${a.monto < 0 ? 'neg' : 'pos'}">${fmtAj(a.monto)}</b>${a.tipo === 'combo' || a.tipo === 'abono'
+        ? `<button type="button" class="link-btn inline" data-adj-del="${a.tipo}">Quitar</button>` : ''}</li>`).join('')}</ul>` : '';
+    $('#adjust-card').classList.toggle('has-sug', sug.length > 0);
+  }
+
+  function applySuggestion(key, yes) {
+    const b = state.boleta, aj = boletaAj(b);
+    const sug = lastSuggestions.find((x) => x.key === key);
+    if (!sug) return;
+    if (!yes) { aj.no[key] = true; saveDraft(); renderBoleta(); return; }
+    if (key.startsWith('combo:')) { aj.combo = true; toast('Descuento por servicios adicionales incluido'); }
+    else if (key.startsWith('horario:')) { aj.horario = key.split(':')[1]; toast('Recargo incluido'); }
+    else if (key === 'abono') { aj.abono = sug.data; toast('Abono incluido'); }
+    else if (key.startsWith('pack:')) {
+      const p = state.rules.packs.lista[Number(key.split(':')[1])];
+      const pk = serviceByCode(p.pack);
+      const comps = codeList(p.componentes);
+      const ls = comps.map((c) => b.lines.find((l) => l.svc && l.svc.codigo === c));
+      const k = Math.min(...ls.map((l) => Math.max(1, Math.round(l.cantidad))));
+      ls.forEach((l) => { l.cantidad -= k; });
+      b.lines = b.lines.filter((l) => !(ls.includes(l) && l.cantidad <= 0));
+      const nl = newServiceLine(pk, null);
+      nl.cantidad = k;
+      b.lines.push(nl);
+      toast(`Reemplazado por ${pk.codigo} · ${pk.nombre}`);
+    }
+    saveDraft(); renderBoleta();
   }
 
   function renderBoleta() {
     renderBoletaHeader();
+    const T = boletaCalc();
     const ul = $('#lines');
     const lines = state.boleta.lines;
     $('#boleta-count').textContent = lines.length ? `${lines.length} ${plural(lines.length, 'ítem', 'ítems')}` : '';
@@ -1183,6 +1554,10 @@ if (typeof document !== 'undefined') {
         if (l.svc && l.svc.incluye) det.push(`<div class="svc-desc">Incluye: ${esc(l.svc.incluye)}</div>`);
         det.push(`<div>Cobro: ${esc(cobroText(l))}${l.svc && (l.svc.desde || l.aCotizar || l.svc.precioLista == null)
           ? ' <button type="button" class="link-btn inline" data-act="price">Editar valor</button>' : ''}</div>`);
+        const li = T.info.get(l.uid) || { amount: lineSubtotal(l), disc: 0, net: lineSubtotal(l) };
+        if (li.minimo) det.push(`<div class="adj-note">Cargo mínimo por medicamento aplicado: ${esc(clp(li.amount))}</div>`);
+        if (li.disc) det.push(`<div class="adj-note neg">Desc. servicios adicionales ${esc(fmtSmart(T.combo.tier.pct))}%: −${esc(clp(li.disc))}</div>`);
+        if (l.costoLab != null) det.push(`<div class="adj-note">🔒 Costo laboratorio ${esc(clp(l.costoLab))} + ${esc(fmtSmart(l.margenLab))}% (no lo ve el tutor)</div>`);
         const it = l.itemId != null ? state.byId.get(l.itemId) : null;
         const use = lineStockUse(l, it);
         if (use > 0 && it && it.stock != null) {
@@ -1202,33 +1577,37 @@ if (typeof document !== 'undefined') {
                 <span class="q">${esc(fmtCobroQty(l.cantidad, l.unidad))}</span>
                 <button type="button" data-act="plus" aria-label="Aumentar cantidad cobrada">+</button>
               </div>
-              <span class="line-sub">${clp(lineSubtotal(l))}</span>
+              <span class="line-sub">${li.disc ? `<s>${clp(li.amount)}</s> ` : ''}${clp(li.net)}</span>
             </div>
           </li>`;
       }).join('');
     }
+    renderAdjust(T);
     renderDiscount();
-    renderTotals();
+    renderTotals(T);
     updateBadge(false);
   }
 
   /** Convierte la boleta en curso en un registro con la misma forma que el historial. */
   function draftRecord() {
     const b = state.boleta;
-    const sub = boletaSubtotal(b);
+    const T = boletaCalc(b);
     const desc = { ...(b.descuento || { tipo: 'pct', valor: 0, motivo: '' }) };
-    const descMonto = discountAmount(sub, desc);
     const peso = getPeso();
     return {
       id: null,
       numero: null,
       fecha: new Date().toISOString(),
       header: { ...b.header, especie: especieLabel(), peso: peso ? String(fmtSmart(peso)) : '' },
-      lines: b.lines.map((l) => ({ ...l, stockUse: lineStockUse(l, l.itemId != null ? state.byId.get(l.itemId) : null) })),
-      subtotal: sub,
+      lines: b.lines.map((l) => {
+        const i = T.info.get(l.uid);
+        return { ...l, sub: i.amount, disc: i.disc || 0, stockUse: lineStockUse(l, l.itemId != null ? state.byId.get(l.itemId) : null) };
+      }),
+      subtotal: T.gross,
+      ajustes: T.ajustes.map((a) => ({ ...a })),
       descuento: desc,
-      descuentoMonto: descMonto,
-      total: sub - descMonto
+      descuentoMonto: T.manual.monto,
+      total: T.total
     };
   }
 
@@ -1247,12 +1626,14 @@ if (typeof document !== 'undefined') {
       out.push(`${i + 1}. ${l.nombre}`);
       if (l.aplicacion) out.push(`   Aplicado: ${l.aplicacion.replace(/^Aplicar /, '')}`);
       if (l.consumo) out.push(`   ${l.consumo}`);
-      out.push(`   ${cobroText(l)} = ${clp(lineSubtotal(l))}`);
+      const amt = recLineAmount(l);
+      out.push(`   ${l.incluido ? cobroText(l) : amt > lineSubtotal(l) ? 'Cargo mínimo por aplicación' : cobroText(l)} = ${clp(amt)}`);
     });
     out.push('');
-    if (rec.descuentoMonto > 0) {
+    const ajs = recAjustes(rec);
+    if (ajs.length) {
       out.push(`Subtotal: ${clp(rec.subtotal)}`);
-      out.push(`Descuento ${discountLabel(rec.descuento)}${rec.descuento.motivo ? ` (${rec.descuento.motivo})` : ''}: −${clp(rec.descuentoMonto)}`);
+      ajs.forEach((a) => out.push(`${a.nombre}: ${fmtAj(a.monto)}`));
     }
     out.push(`*TOTAL A PAGAR: ${clp(rec.total)}*`);
     if (h.notas) { out.push(''); out.push(`Notas: ${h.notas}`); }
@@ -1293,11 +1674,18 @@ if (typeof document !== 'undefined') {
     if (!file) return;
     try {
       const r = buildServices(decodeBytes(await file.arrayBuffer()));
-      const meta = { fuente: 'importado', archivo: file.name, fecha: new Date().toISOString(), total: r.items.length, warnings: r.warnings };
-      await Store.set('services', { items: r.items, meta });
-      state.services = r.items; state.servMeta = meta;
-      renderServicesCard(); renderCatalogView();
-      toast(`Servicios reemplazados: ${r.items.length} (${r.items.filter((s) => s.activo).length} activos)`, 3500);
+      const meta = { fuente: 'importado', archivo: file.name, fecha: new Date().toISOString(), total: r.items.length, warnings: r.warnings, reglas: r.ruleRows.length };
+      if (r.items.length) {
+        await Store.set('services', { items: r.items, meta });
+        state.services = r.items; state.servMeta = meta;
+      }
+      if (r.ruleRows.length) {
+        state.rules = applyRuleRows(state.rules, r.ruleRows);
+        saveRules(true);
+      }
+      renderServicesView(); renderCatalogView();
+      toast([r.items.length ? `${r.items.length} servicios (${r.items.filter((s) => s.activo).length} activos)` : '',
+        r.ruleRows.length ? `${r.ruleRows.length} descuentos/recargos` : ''].filter(Boolean).join(' · ') + ' cargados', 3500);
     } catch (e) {
       toast(e.message || 'No se pudo leer servicios.csv', 4000);
     } finally { $('#svc-input').value = ''; }
@@ -1322,7 +1710,7 @@ if (typeof document !== 'undefined') {
       el.innerHTML = '<p class="muted" style="margin:0">Aún no hay servicios. Sube tu archivo <b>servicios.csv</b> con "Importar servicios.csv", o créalos uno a uno en "Configurar servicios".</p>';
     } else {
       el.innerHTML = `
-        <div><b>${tot}</b> servicios · <b>${act}</b> activos${tot - act ? ` · ${tot - act} inactivos` : ''}</div>
+        <div><b>${tot}</b> servicios · <b>${act}</b> activos${tot - act ? ` · ${tot - act} inactivos` : ''}${m.reglas ? ` · ${m.reglas} descuentos/recargos` : ''}</div>
         <div class="muted">${m.fuente === 'editado'
           ? `Configurado en este teléfono${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`
           : `Importado: ${esc(m.archivo || 'servicios.csv')}${m.fecha ? ` · ${esc(fmtDateTime(m.fecha))}` : ''}`}</div>
@@ -1354,13 +1742,6 @@ if (typeof document !== 'undefined') {
     await Store.set('services', { items: state.services, meta });
     renderAdminList(); renderServicesCard(); renderCatalogView();
     if (msg) toast(msg, 2500);
-  }
-
-  function openServicesAdmin() {
-    $('#adm-search').value = '';
-    admin.filter = 'todos';
-    renderAdminList();
-    $('#dlg-svc-admin').showModal();
   }
 
   function renderAdminList() {
@@ -1476,7 +1857,7 @@ if (typeof document !== 'undefined') {
   }
 
   async function exportServicesCSV() {
-    const blob = new Blob(['﻿' + servicesToCSV(state.services)], { type: 'text/csv;charset=utf-8' });
+    const blob = new Blob(['﻿' + servicesToCSV(state.services, state.rules)], { type: 'text/csv;charset=utf-8' });
     const d = new Date();
     const name = `servicios_${localDay(d.toISOString())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
     try {
@@ -1557,8 +1938,18 @@ if (typeof document !== 'undefined') {
 
     if (s.tipo === 'base') {
       if (especial) { toast(`${especial.svc.codigo} ya incluye la visita: no se agrega ${s.codigo}`, 3500); return false; }
-      if (base && base.svc.codigo === s.codigo) { toast(`${s.codigo} ya está en la boleta (un servicio base por visita)`, 3000); return false; }
-      if (base) {
+      if (base && base.svc.codigo === s.codigo) {
+        // Más de una mascota: la 2ª y siguientes usan el servicio de mascota adicional
+        const M = state.rules.mascota;
+        const par = M && M.activo ? (M.pares || []).find((x) => String(x.base || '').toUpperCase() === s.codigo) : null;
+        const ad = par ? serviceByCode(par.adicional) : null;
+        if (!ad || !ad.activo) { toast(`${s.codigo} ya está en la boleta (un servicio base por visita)`, 3000); return false; }
+        const ok = await confirmDialog('¿Es otra mascota del mismo domicilio?',
+          `${s.codigo} ya está en la boleta. Para la 2ª mascota (y siguientes) corresponde ${ad.codigo} · ${ad.nombre} (${servicePriceLabel(ad)}).`,
+          `Sí, agregar ${ad.codigo}`, 'Cancelar', false);
+        if (!ok) return false;
+        s = ad;
+      } else if (base) {
         lines.splice(lines.indexOf(base), 1);
         notes.push(`Se reemplazó ${base.svc.codigo} por ${s.codigo}`);
       }
@@ -1568,7 +1959,8 @@ if (typeof document !== 'undefined') {
         lines.splice(lines.indexOf(base), 1);
         notes.push(`${s.codigo} ya incluye la visita: se quitó ${base.svc.codigo}`);
       }
-    } else if (s.tipo === 'base_mascota_adicional') {
+    }
+    if (s.tipo === 'base_mascota_adicional') {
       if (!base && !especial) notes.push(`Recuerda: ${s.codigo} es para la 2ª mascota; la 1ª lleva B1 o B3`);
     } else if (s.tipo === 'adicional' || s.tipo === 'sedacion') {
       if (!base && !especial && !svcs.some((l) => l.svc.tipo === 'base_mascota_adicional')) notes.push(`${s.codigo} se suma a una visita (B1, B2 o B3)`);
@@ -1608,6 +2000,192 @@ if (typeof document !== 'undefined') {
     line.precio = v != null ? v : 0;
     line.aCotizar = v == null;
     saveDraft(); renderBoleta();
+  }
+
+  /* ================= MENÚ SERVICIOS: DESCUENTOS Y RECARGOS ================= */
+  let rulesTimer = null;
+  function saveRules(now) {
+    clearTimeout(rulesTimer);
+    const run = () => Store.set('rules', state.rules);
+    if (now) run(); else rulesTimer = setTimeout(run, 300);
+  }
+  function getPath(o, path) { return path.split('.').reduce((x, k) => (x == null ? x : x[k]), o); }
+  function setPath(o, path, v) {
+    const ks = path.split('.'); const last = ks.pop();
+    const t = ks.reduce((x, k) => x[k], o); t[last] = v;
+  }
+  const RULE_TEMPLATES = {
+    'combo.tramos': () => ({ min: 4, pct: 20 }),
+    'mascota.pares': () => ({ base: '', adicional: '' }),
+    'packs.lista': () => ({ nombre: 'Nuevo pack', pack: '', componentes: '' }),
+    predefinidos: () => ({ nombre: 'Nuevo descuento', tipo: 'pct', valor: 10, alcance: 'combo' }),
+    horarios: () => ({ id: `h${Date.now()}`, nombre: 'Nuevo recargo horario', detalle: '', pct: 0 }),
+    zonas: () => ({ id: `z${Date.now()}`, nombre: 'Nueva zona', detalle: '', monto: 0 })
+  };
+  const FIXED_HORARIOS = ['normal', 'extendido', 'urgencia'];
+
+  const rIn = (path, type = 'text', attrs = '') => {
+    const v = getPath(state.rules, path);
+    if (type === 'bool') return `<input type="checkbox" data-rule="${path}" data-rtype="bool" ${v ? 'checked' : ''} ${attrs}>`;
+    const html = type === 'time' ? 'time' : 'text';
+    const im = type === 'num' ? ' inputmode="decimal"' : '';
+    return `<input type="${html}"${im} data-rule="${path}" data-rtype="${type}" value="${esc(v == null ? '' : v)}" autocomplete="off" ${attrs}>`;
+  };
+  const rSw = (path) => `<label class="switch" title="Activar o desactivar">${rIn(path, 'bool')}<span></span></label>`;
+  const rSel = (path, opts) => {
+    const v = getPath(state.rules, path);
+    return `<select data-rule="${path}" data-rtype="text">${opts.map(([val, lab]) => `<option value="${esc(val)}"${v === val ? ' selected' : ''}>${esc(lab)}</option>`).join('')}</select>`;
+  };
+  const rDel = (path) => `<button type="button" class="icon-btn small" data-rdel="${path}" aria-label="Quitar">✕</button>`;
+  const rAdd = (path, label) => `<button type="button" class="link-btn" data-radd="${path}">＋ ${label}</button>`;
+  const ALCANCE = [['combo', 'Servicios con descuento combo'], ['servicios', 'Todos los servicios'], ['total', 'Total de la boleta']];
+
+  function discountSummaryRows() {
+    const R = state.rules, rows = [];
+    if (R.mascota.activo) {
+      const ads = (R.mascota.pares || []).map((p) => serviceByCode(p.adicional)).filter((x) => x && x.precio != null);
+      const minP = ads.length ? Math.min(...ads.map((x) => x.precio)) : null;
+      rows.push(['Más de una mascota', `La 2ª mascota y siguientes en la misma visita pagan visita rebajada (${[...new Set((R.mascota.pares || []).map((p) => p.adicional).filter(Boolean))].join(', ') || '—'}).`, minP != null ? `desde ${clp(minP)}` : '—']);
+    }
+    if (R.combo.activo) {
+      const ts = [...R.combo.tramos].filter((t) => t.min > 0).sort((a, b) => a.min - b.min);
+      ts.forEach((t, i) => rows.push([`${t.min}${i === ts.length - 1 ? ' o más' : ''} servicios adicionales`,
+        i === 0 ? 'Al hacer varios servicios adicionales en la misma visita. Se cuenta cada servicio por mascota (ej.: uñas a 2 perros = 2 servicios).' : 'Igual que el anterior, con más servicios.',
+        `${fmtSmart(t.pct)}% en esos servicios`]));
+    }
+    if (R.packs.activo) (R.packs.lista || []).forEach((p) => {
+      const pk = serviceByCode(p.pack);
+      rows.push([p.nombre || p.pack, `${codeList(p.componentes).join(' + ')} juntos → ${p.pack || '?'}.`, pk && pk.precio != null ? clp(pk.precio) : '—']);
+    });
+    if (R.abono.activo) rows.push(['Teleconsulta abonable', `Si agendas visita dentro de ${fmtSmart(R.abono.horas)} h tras la teleconsulta (${R.abono.codigo}).`, 'Se descuenta su valor']);
+    (R.predefinidos || []).forEach((p) => rows.push([p.nombre || 'Descuento', `Predefinido · ${(ALCANCE.find((a) => a[0] === p.alcance) || ALCANCE[2])[1].toLowerCase()}.`, p.tipo === 'monto' ? clp(p.valor) : `${fmtSmart(p.valor)}%`]));
+    return rows;
+  }
+
+  function sumTable(title, rows, foot) {
+    return `<div class="card sum-card">
+      <h2>${esc(title)}</h2>
+      <table class="sum-table"><thead><tr><th>Beneficio / concepto</th><th>Cómo funciona</th><th>Valor</th></tr></thead>
+      <tbody>${rows.length ? rows.map((r) => `<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td class="num">${esc(r[2])}</td></tr>`).join('') : '<tr><td colspan="3" class="muted">Sin reglas activas.</td></tr>'}</tbody></table>
+      ${foot ? `<p class="muted small sum-foot">${foot}</p>` : ''}
+    </div>`;
+  }
+
+  function renderRulesDesc() {
+    const R = state.rules;
+    const comboSvcs = state.services.filter((x) => x.comboDesc && x.activo).map((x) => x.codigo);
+    const noCombo = state.services.filter((x) => !x.comboDesc && x.activo && x.tipo !== 'base' && x.tipo !== 'base_mascota_adicional' && x.tipo !== 'remoto').map((x) => x.codigo);
+    $('#rules-desc').innerHTML = sumTable('Descuentos', discountSummaryRows(),
+      'Los descuentos por servicios adicionales solo se aplican a los servicios marcados "Aplica descuento combo". No aplican a vacunas, antiparasitarios, medicamentos ni recargos.')
+    + `<div class="card rule-card">
+        <div class="rule-head"><div><h2>Servicios adicionales (combo)</h2><p class="muted">Cuando en la misma visita hay varios servicios adicionales. Cada servicio cuenta por mascota (uñas a 2 perros = 2).</p></div>${rSw('combo.activo')}</div>
+        ${(R.combo.tramos || []).map((t, i) => `<div class="rule-row"><span>Desde</span>${rIn(`combo.tramos.${i}.min`, 'num', 'class="w-num"')}<span>servicios →</span>${rIn(`combo.tramos.${i}.pct`, 'num', 'class="w-num"')}<span>% de descuento en esos servicios</span>${rDel(`combo.tramos.${i}`)}</div>`).join('')}
+        ${rAdd('combo.tramos', 'Agregar tramo')}
+        <label class="check">${rIn('combo.auto', 'bool')}<span>Aplicar automáticamente, sin preguntar</span></label>
+        <p class="muted small">Cuentan para el combo: ${comboSvcs.length ? comboSvcs.map((c) => `<span class="svc-code">${esc(c)}</span>`).join('') : 'ninguno'}<br>No cuentan: ${noCombo.length ? noCombo.map((c) => `<span class="svc-code off">${esc(c)}</span>`).join('') : '—'}<br>Se cambia en la pestaña Servicios → editar → "Aplica descuento combo".</p>
+      </div>
+      <div class="card rule-card">
+        <div class="rule-head"><div><h2>Más de una mascota</h2><p class="muted">Si agregas otra vez el mismo servicio base, la app pregunta si es otra mascota y cobra el de mascota adicional.</p></div>${rSw('mascota.activo')}</div>
+        ${(R.mascota.pares || []).map((p, i) => `<div class="rule-row"><span>Si repites</span>${rIn(`mascota.pares.${i}.base`, 'code', 'class="w-code"')}<span>→ cobrar</span>${rIn(`mascota.pares.${i}.adicional`, 'code', 'class="w-code"')}${rDel(`mascota.pares.${i}`)}</div>`).join('')}
+        ${rAdd('mascota.pares', 'Agregar')}
+      </div>
+      <div class="card rule-card">
+        <div class="rule-head"><div><h2>Packs</h2><p class="muted">Si están todos los servicios del pack, la app sugiere reemplazarlos por el pack.</p></div>${rSw('packs.activo')}</div>
+        ${(R.packs.lista || []).map((p, i) => `<div class="rule-row wrap"><span>Nombre</span>${rIn(`packs.lista.${i}.nombre`, 'text', 'class="w-name"')}<span>Si están</span>${rIn(`packs.lista.${i}.componentes`, 'code', 'class="w-codes" placeholder="H1, H2, H3"')}<span>→ usar</span>${rIn(`packs.lista.${i}.pack`, 'code', 'class="w-code"')}${rDel(`packs.lista.${i}`)}</div>`).join('')}
+        ${rAdd('packs.lista', 'Agregar pack')}
+      </div>
+      <div class="card rule-card">
+        <div class="rule-head"><div><h2>Teleconsulta abonable</h2><p class="muted">Si el mismo paciente tuvo teleconsulta y luego hay visita dentro del plazo, la app sugiere descontar su valor (busca en el historial por nombre de paciente, o en la misma boleta).</p></div>${rSw('abono.activo')}</div>
+        <div class="rule-row"><span>Servicio</span>${rIn('abono.codigo', 'code', 'class="w-code"')}<span>plazo</span>${rIn('abono.horas', 'num', 'class="w-num"')}<span>horas</span></div>
+      </div>
+      <div class="card rule-card">
+        <div class="rule-head"><div><h2>Descuentos predefinidos</h2><p class="muted">Aparecen como botones en la Boleta → Descuento, para aplicarlos cuando tú quieras.</p></div></div>
+        ${(R.predefinidos || []).map((p, i) => `<div class="rule-row wrap"><span>Nombre</span>${rIn(`predefinidos.${i}.nombre`, 'text', 'class="w-name"')}${rIn(`predefinidos.${i}.valor`, 'num', 'class="w-num"')}${rSel(`predefinidos.${i}.tipo`, [['pct', '%'], ['monto', '$']])}<span>sobre</span>${rSel(`predefinidos.${i}.alcance`, ALCANCE)}${rDel(`predefinidos.${i}`)}</div>`).join('') || '<p class="muted small">Aún no hay descuentos predefinidos.</p>'}
+        ${rAdd('predefinidos', 'Agregar descuento predefinido')}
+      </div>
+      <button type="button" class="btn danger-outline" data-rreset="1">Restablecer descuentos y recargos de fábrica</button>`;
+  }
+
+  function renderRulesRec() {
+    const R = state.rules;
+    const rows = (R.horarios || []).map((h) => [h.nombre, h.detalle, h.pct > 0 ? `+${fmtSmart(h.pct)}%` : 'Sin recargo'])
+      .concat((R.zonas || []).map((z) => [z.nombre, z.detalle, clp(z.monto || 0)]));
+    if (R.minimo.activo) rows.push(['Cargo mínimo por medicamento', 'Si un medicamento aplicado cuesta menos, se cobra el mínimo.', clp(R.minimo.monto)]);
+    rows.push(['Exámenes de laboratorio', 'Costo del laboratorio + margen.', `+${fmtSmart(R.lab.margen)}%`]);
+    $('#rules-rec').innerHTML = sumTable('Recargos', rows, 'Los recargos por horario se aplican solo sobre los servicios marcados "Recibe recargo horario" (la visita). Los de zona, 1 vez por visita.')
+    + `<div class="card rule-card">
+        <div class="rule-head"><div><h2>Recargo por horario</h2><p class="muted">Se elige en la Boleta. Porcentaje sobre la visita.</p></div></div>
+        ${(R.horarios || []).map((h, i) => `<div class="rule-row wrap"><span>Nombre</span>${rIn(`horarios.${i}.nombre`, 'text', 'class="w-name"')}${rIn(`horarios.${i}.pct`, 'num', 'class="w-num"')}<span>%</span>${FIXED_HORARIOS.includes(h.id) ? '' : rDel(`horarios.${i}`)}<span class="full">${rIn(`horarios.${i}.detalle`, 'text', 'class="w-full" placeholder="Detalle"')}</span></div>`).join('')}
+        ${rAdd('horarios', 'Agregar recargo horario')}
+        <h3 class="rule-sub">Sugerencia automática según día y hora</h3>
+        <label class="check">${rIn('horarioCfg.sugerir', 'bool')}<span>Sugerir el recargo según la hora del teléfono</span></label>
+        <div class="rule-row wrap"><span>Normal lun–vie</span>${rIn('horarioCfg.lvDesde', 'time')}<span>a</span>${rIn('horarioCfg.lvHasta', 'time')}</div>
+        <div class="rule-row wrap"><span>Normal sábado</span>${rIn('horarioCfg.sabDesde', 'time')}<span>a</span>${rIn('horarioCfg.sabHasta', 'time')}</div>
+        <div class="rule-row wrap"><span>Noche (urgencia)</span>${rIn('horarioCfg.nocheDesde', 'time')}<span>a</span>${rIn('horarioCfg.nocheHasta', 'time')}</div>
+        <p class="muted small">Domingo = urgencia. Fuera del horario normal = extendido. Festivos: elige "Urgencia" a mano en la Boleta.</p>
+      </div>
+      <div class="card rule-card">
+        <div class="rule-head"><div><h2>Recargo por zona</h2><p class="muted">Monto fijo, 1 vez por visita. Se elige en la Boleta.</p></div></div>
+        ${(R.zonas || []).map((z, i) => `<div class="rule-row wrap"><span>Nombre</span>${rIn(`zonas.${i}.nombre`, 'text', 'class="w-name"')}<span>$</span>${rIn(`zonas.${i}.monto`, 'num', 'class="w-money"')}${rDel(`zonas.${i}`)}<span class="full">${rIn(`zonas.${i}.detalle`, 'text', 'class="w-full" placeholder="Comunas"')}</span></div>`).join('')}
+        ${rAdd('zonas', 'Agregar zona')}
+      </div>
+      <div class="card rule-card">
+        <div class="rule-head"><div><h2>Cargo mínimo por medicamento aplicado</h2><p class="muted">Si un medicamento aplicado (desde la Calculadora) cuesta menos que este monto, se cobra el mínimo.</p></div>${rSw('minimo.activo')}</div>
+        <div class="rule-row"><span>Mínimo $</span>${rIn('minimo.monto', 'num', 'class="w-money"')}</div>
+      </div>
+      <div class="card rule-card">
+        <div class="rule-head"><div><h2>Exámenes de laboratorio</h2><p class="muted">En la Boleta: "＋ Manual" → "Examen de laboratorio". Se cobra el costo + margen; el tutor no ve el costo.</p></div></div>
+        <div class="rule-row"><span>Margen</span>${rIn('lab.margen', 'num', 'class="w-num"')}<span>%</span></div>
+      </div>`;
+  }
+
+  let svcTab = 'servicios';
+  function renderServicesView() {
+    $$('#svc-tabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.stab === svcTab));
+    $$('[data-stab-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.stabPanel !== svcTab));
+    if (svcTab === 'servicios') { renderServicesCard(); renderAdminList(); }
+    if (svcTab === 'descuentos') renderRulesDesc();
+    if (svcTab === 'recargos') renderRulesRec();
+  }
+
+  function bindRulesEvents() {
+    const view = $('#view-servicios');
+    const onEdit = (e) => {
+      const el = e.target.closest('[data-rule]');
+      if (!el) return;
+      const t = el.dataset.rtype;
+      let v;
+      if (t === 'bool') v = el.checked;
+      else if (t === 'num') { v = parseNum(el.value); if (v == null || v < 0) v = 0; }
+      else if (t === 'code') v = el.value.toUpperCase();
+      else v = el.value;
+      setPath(state.rules, el.dataset.rule, v);
+      saveRules();
+      if (e.type === 'change') renderServicesView();   // actualiza las tablas resumen
+    };
+    view.addEventListener('input', (e) => { if (e.target.dataset.rtype && e.target.dataset.rtype !== 'bool' && e.target.tagName !== 'SELECT') onEdit(e); });
+    view.addEventListener('change', onEdit);
+    view.addEventListener('click', async (e) => {
+      const tab = e.target.closest('[data-stab]');
+      if (tab) { svcTab = tab.dataset.stab; renderServicesView(); return; }
+      const add = e.target.closest('[data-radd]');
+      if (add) {
+        const arr = getPath(state.rules, add.dataset.radd);
+        arr.push(RULE_TEMPLATES[add.dataset.radd]());
+        saveRules(true); renderServicesView(); return;
+      }
+      const del = e.target.closest('[data-rdel]');
+      if (del) {
+        const ks = del.dataset.rdel.split('.'); const idx = Number(ks.pop());
+        getPath(state.rules, ks.join('.')).splice(idx, 1);
+        saveRules(true); renderServicesView(); return;
+      }
+      if (e.target.closest('[data-rreset]')) {
+        const ok = await confirmDialog('¿Restablecer descuentos y recargos?', 'Se volverá a los valores de fábrica (combo 10%/15%, pack higiene, teleconsulta 48 h, horarios +25%/+50%, zonas $5.000/$8.000, mínimo $1.500, laboratorio 30%). Tus servicios no cambian.', 'Sí, restablecer');
+        if (!ok) return;
+        state.rules = mergeRules(null); saveRules(true); renderServicesView(); toast('Descuentos y recargos restablecidos');
+      }
+    });
   }
 
   /* ================= STOCK LOCAL ================= */
@@ -1688,7 +2266,12 @@ if (typeof document !== 'undefined') {
     lastRecord = rec;
     $('#done-title').textContent = `Boleta N° ${fmtNum(rec.numero)} guardada`;
     $('#done-msg').textContent = `Total ${clp(rec.total)} · ${rec.lines.length} ${plural(rec.lines.length, 'ítem', 'ítems')}`
-      + `${rec.descuentoMonto > 0 ? ` · descuento ${clp(rec.descuentoMonto)}` : ''}. El stock se descontó en la app.`;
+      + (() => {
+        const ajs = recAjustes(rec);
+        const neg = ajs.filter((a) => a.monto < 0).reduce((t, a) => t - a.monto, 0);
+        const pos = ajs.filter((a) => a.monto > 0).reduce((t, a) => t + a.monto, 0);
+        return `${neg ? ` · descuentos ${clp(neg)}` : ''}${pos ? ` · recargos ${clp(pos)}` : ''}`;
+      })() + '. El stock se descontó en la app.';
     $('#dlg-done').showModal();
   }
 
@@ -1719,7 +2302,7 @@ if (typeof document !== 'undefined') {
     const all = state.history.length;
     $('#hist-count').textContent = all ? (list.length === all ? `${all}` : `${list.length} / ${all}`) : '';
     const tot = list.reduce((s, r) => s + (r.total || 0), 0);
-    const desc = list.reduce((s, r) => s + (r.descuentoMonto || 0), 0);
+    const desc = list.reduce((s, r) => s + recAjustes(r).filter((a) => a.monto < 0).reduce((t, a) => t - a.monto, 0), 0);
     $('#hist-stats').innerHTML = all ? `
       <div><b>${list.length}</b><span>${plural(list.length, 'boleta', 'boletas')}</span></div>
       <div><b>${clp(tot)}</b><span>Total cobrado</span></div>
@@ -1739,7 +2322,7 @@ if (typeof document !== 'undefined') {
       const lines = r.lines.map((l) => `
         <div class="hl-row">
           <div><b>${esc(l.nombre)}</b><small>${esc(cobroText(l))}${l.stockUse > 0 ? ` · stock −${esc(fmtSmart(l.stockUse, 2))}` : ''}</small></div>
-          <span>${clp(lineSubtotal(l))}</span>
+          <span>${l.disc ? `<s class="muted">${clp(recLineAmount(l))}</s> ` : ''}${clp(recLineNet(l))}</span>
         </div>`).join('');
       return `
         <li class="card hist-item" data-id="${esc(r.id)}">
@@ -1750,13 +2333,13 @@ if (typeof document !== 'undefined') {
                 <span class="hist-total">${clp(r.total)}</span>
               </div>
               <div class="hist-sub">${esc(fmtDateTime(r.fecha))} · ${esc(who)}</div>
-              <div class="hist-sub">${r.lines.length} ${plural(r.lines.length, 'ítem', 'ítems')}${h.especie ? ` · ${esc(h.especie)}` : ''}${h.peso ? ` ${esc(h.peso)} kg` : ''}${r.descuentoMonto > 0 ? ` · <span class="disc-tag">Desc. ${esc(discountLabel(r.descuento))}</span>` : ''}</div>
+              <div class="hist-sub">${r.lines.length} ${plural(r.lines.length, 'ítem', 'ítems')}${h.especie ? ` · ${esc(h.especie)}` : ''}${h.peso ? ` ${esc(h.peso)} kg` : ''}${recAjustes(r).length ? ` · <span class="disc-tag">${recAjustes(r).length} ${plural(recAjustes(r).length, 'ajuste', 'ajustes')}</span>` : ''}</div>
             </summary>
             <div class="hist-body">
               ${lines}
-              ${r.descuentoMonto > 0 ? `
+              ${recAjustes(r).length ? `
                 <div class="hl-row muted"><div>Subtotal</div><span>${clp(r.subtotal)}</span></div>
-                <div class="hl-row disc"><div>Descuento ${esc(discountLabel(r.descuento))}${r.descuento.motivo ? ` · ${esc(r.descuento.motivo)}` : ''}</div><span>−${clp(r.descuentoMonto)}</span></div>` : ''}
+                ${recAjustes(r).map((a) => `<div class="hl-row ${a.monto < 0 ? 'disc' : 'rec'}"><div>${esc(a.nombre)}</div><span>${fmtAj(a.monto)}</span></div>`).join('')}` : ''}
               <div class="hl-row total"><div>Total</div><span>${clp(r.total)}</span></div>
               ${h.notas ? `<p class="muted hist-notes">📝 ${esc(h.notas)}</p>` : ''}
               <div class="hist-actions">
@@ -1954,6 +2537,9 @@ if (typeof document !== 'undefined') {
       if (l.consumo) det.push(l.consumo);
       if (l.svc && l.svc.incluye) det.push(`Incluye: ${l.svc.incluye}`);
       if (l.incluido) det.push('Insumo incluido en el servicio (no se cobra)');
+      const amt = recLineAmount(l);
+      if (!l.incluido && amt > lineSubtotal(l)) det.push('Cargo mínimo por medicamento aplicado');
+      if (l.disc) det.push(`Descuento servicios adicionales: -${clp(l.disc)} (queda ${clp(amt - l.disc)})`);
       const detL = det.flatMap((t) => P.wrap(t, cols.descW, 8));
       const rowH = 12 + nameL.length * 13 + detL.length * 10.5 + 2;
       if (y + rowH > H - 110) { pageHeader(false); tableHead(); }
@@ -1964,24 +2550,28 @@ if (typeof document !== 'undefined') {
       P.text(cols.cant, y + 17, fmtCobroQty(l.cantidad, l.unidad), { size: 10, align: 'right', color: C.text });
       const cotizar = l.aCotizar && !l.precio;
       P.text(cols.unit, y + 17, cotizar ? 'A cotizar' : l.incluido ? 'Incluido' : clp(l.precio) + (l.unidad === 'mL' ? '/mL' : ''), { size: 10, align: 'right', color: C.text });
-      P.text(cols.sub, y + 17, cotizar ? 'A cotizar' : clp(lineSubtotal(l)), { size: 10, bold: true, align: 'right', color: C.text });
+      P.text(cols.sub, y + 17, cotizar ? 'A cotizar' : clp(amt), { size: 10, bold: true, align: 'right', color: C.text });
       y += rowH;
       P.line(M, y, R, y, { color: C.line, width: 0.5 });
     });
 
     // Totales
-    const needed = (rec.descuentoMonto > 0 ? 50 : 0) + 60 + (h.notas ? 60 : 0);
+    const ajs = recAjustes(rec);
+    const tx = 300;
+    const ajRows = ajs.map((a) => ({ a, lines: P.wrap(a.nombre, R - tx - 80, 9.5) }));
+    const needed = (ajs.length ? 17 + ajRows.reduce((s2, r) => s2 + r.lines.length * 12 + 5, 0) : 0) + 60 + (h.notas ? 60 : 0);
     if (y + needed > H - 70) pageHeader(false);
     y += 18;
-    const tx = 340;
-    if (rec.descuentoMonto > 0) {
+    if (ajs.length) {
       P.text(tx, y, 'Subtotal', { size: 10, color: C.muted });
       P.text(R - 10, y, clp(rec.subtotal), { size: 10, align: 'right', color: C.text });
       y += 17;
-      P.text(tx, y, `Descuento ${discountLabel(rec.descuento)}`, { size: 10, color: C.muted });
-      P.text(R - 10, y, `-${clp(rec.descuentoMonto)}`, { size: 10, align: 'right', color: '#a5402d' });
-      if (rec.descuento.motivo) { y += 12; P.text(tx, y, fit(rec.descuento.motivo, R - tx - 10, 8), { size: 8, color: C.muted }); }
-      y += 12;
+      ajRows.forEach(({ a, lines }) => {
+        lines.forEach((t, k) => P.text(tx, y + k * 12, t, { size: 9.5, color: C.muted }));
+        P.text(R - 10, y, `${a.monto < 0 ? '-' : '+'}${clp(Math.abs(a.monto))}`, { size: 10, align: 'right', color: a.monto < 0 ? '#a5402d' : C.text });
+        y += lines.length * 12 + 5;
+      });
+      y += 2;
     }
     P.rect(tx - 12, y, R - tx + 12, 32, { fill: C.dark });
     P.text(tx, y + 20.5, 'TOTAL', { size: 11, bold: true, color: '#e9e4d2' });
@@ -2032,15 +2622,16 @@ if (typeof document !== 'undefined') {
         { header: 'N°', width: 7, type: 'int' }, { header: 'Fecha', width: 17, type: 'date' },
         { header: 'Paciente', width: 18 }, { header: 'Especie', width: 9 }, { header: 'Peso (kg)', width: 10, type: 'num' },
         { header: 'Tutor', width: 20 }, { header: 'Ítems', width: 7, type: 'int' },
-        { header: 'Subtotal', width: 12, type: 'clp' }, { header: 'Descuento', width: 12, type: 'clp' },
-        { header: 'Detalle descuento', width: 22 }, { header: 'Total', width: 12, type: 'clp' }, { header: 'Notas', width: 34 }
+        { header: 'Subtotal', width: 12, type: 'clp' }, { header: 'Descuentos y abonos', width: 13, type: 'clp' },
+        { header: 'Recargos', width: 11, type: 'clp' }, { header: 'Detalle ajustes', width: 40 },
+        { header: 'Total', width: 12, type: 'clp' }, { header: 'Notas', width: 34 }
       ],
       rows: recs.map((r) => {
         const h = r.header || {};
+        const ajs = recAjustes(r);
         return [r.numero, r.fecha, h.paciente, h.especie, parseNum(h.peso), h.tutor, r.lines.length,
-          r.subtotal, r.descuentoMonto || 0,
-          r.descuentoMonto > 0 ? `${discountLabel(r.descuento)}${r.descuento.motivo ? ' · ' + r.descuento.motivo : ''}` : '',
-          r.total, h.notas];
+          r.subtotal, ajs.filter((a) => a.monto < 0).reduce((t, a) => t - a.monto, 0), ajs.filter((a) => a.monto > 0).reduce((t, a) => t + a.monto, 0),
+          ajs.map((a) => `${a.nombre} ${fmtAj(a.monto)}`).join(' · '), r.total, h.notas];
       })
     };
     const detalle = {
@@ -2051,11 +2642,12 @@ if (typeof document !== 'undefined') {
         { header: 'Categoría', width: 14 }, { header: 'Aplicación', width: 30 }, { header: 'Dosis', width: 24 },
         { header: 'Cantidad cobrada', width: 10, type: 'num' }, { header: 'Unidad', width: 8 },
         { header: 'Precio unitario', width: 13, type: 'clp' }, { header: 'Subtotal', width: 12, type: 'clp' },
-        { header: 'Stock descontado', width: 11, type: 'num' }
+        { header: 'Desc. servicios adicionales', width: 12, type: 'clp' }, { header: 'Neto línea', width: 12, type: 'clp' },
+        { header: 'Costo lab / externo (interno)', width: 13, type: 'clp' }, { header: 'Stock descontado', width: 11, type: 'num' }
       ],
       rows: recs.flatMap((r) => r.lines.map((l) => [r.numero, r.fecha, (r.header || {}).paciente, l.svc ? l.svc.codigo : '', l.itemId, l.nombre,
         l.svc ? `Servicio · ${l.svc.categoria}` : l.incluido ? `${l.categoria} (insumo incluido)` : l.categoria, (l.aplicacion || '').replace(/^Aplicar /, ''), l.dosisInfo, l.cantidad, l.unidad, l.precio,
-        lineSubtotal(l), l.stockUse || 0]))
+        recLineAmount(l), l.disc || 0, recLineNet(l), l.costoLab != null ? l.costoLab : null, l.stockUse || 0]))
     };
     const u = usedMaps();
     const stock = {
@@ -2081,7 +2673,7 @@ if (typeof document !== 'undefined') {
   }
 
   /* ================= RESPALDO / RESTAURACIÓN ================= */
-  const BACKUP_KEYS = ['catalog', 'meta', 'draft', 'settings', 'history', 'logo', 'services'];
+  const BACKUP_KEYS = ['catalog', 'meta', 'draft', 'settings', 'history', 'logo', 'services', 'rules'];
 
   async function backupData() {
     const now = new Date();
@@ -2090,7 +2682,8 @@ if (typeof document !== 'undefined') {
       data: {
         catalog: state.catalog, meta: state.meta, draft: state.boleta,
         settings: { ...state.settings, lastBackup: now.toISOString() }, history: state.history, logo: state.logo,
-        services: servicesLocal() ? { items: state.services, meta: state.servMeta } : null
+        services: servicesLocal() ? { items: state.services, meta: state.servMeta } : null,
+        rules: state.rules
       }
     };
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
@@ -2248,8 +2841,9 @@ if (typeof document !== 'undefined') {
     if (opts.history) { if (!all) await Store.del('history'); state.history = []; histOpen.clear(); }
     if (opts.draft) { if (!all) await Store.del('draft'); state.boleta = newBoleta(); }
     if (opts.settings) {
-      if (!all) { await Store.del('settings'); await Store.del('logo'); }
+      if (!all) { await Store.del('settings'); await Store.del('logo'); await Store.del('rules'); }
       state.logo = null;
+      state.rules = mergeRules(null);
       state.settings = { especie: 'perro', peso: '', theme, nextNum: 1, clinic: { nombre: '', rut: '', telefono: '', direccion: '' } };
     }
     invalidateStock();
@@ -2476,7 +3070,7 @@ if (typeof document !== 'undefined') {
 
     // Boleta: descuento
     const disc = () => state.boleta.descuento || (state.boleta.descuento = { tipo: 'pct', valor: 0, motivo: '' });
-    const discChanged = () => { renderDiscount(); renderTotals(); saveDraft(); };
+    const discChanged = () => { renderDiscount(); renderTotals(); renderAdjust(boletaCalc()); saveDraft(); };
     $$('#disc-type .seg-btn').forEach((b) => b.addEventListener('click', () => {
       const d = disc();
       if (d.tipo === b.dataset.disc) return;
@@ -2502,10 +3096,38 @@ if (typeof document !== 'undefined') {
     $$('#disc-quick .chip').forEach((c) => c.addEventListener('click', () => {
       const d = disc();
       const q = Number(c.dataset.quick);
+      d.alcance = undefined; d.preset = undefined;
       if (q === 0) { d.valor = 0; d.motivo = ''; } else { d.tipo = 'pct'; d.valor = q; }
       discChanged();
     }));
     $('#disc-motivo').addEventListener('input', (e) => { disc().motivo = e.target.value; saveDraft(); });
+
+    // Boleta: recargos y descuentos detectados
+    $('#adjust-card').addEventListener('click', (e) => {
+      const sb = e.target.closest('[data-sug-act]');
+      if (sb) { applySuggestion(sb.closest('[data-sug]').dataset.sug, sb.dataset.sugAct === 'yes'); return; }
+      const aj = boletaAj();
+      const hb = e.target.closest('[data-horario]');
+      if (hb) { aj.horario = hb.dataset.horario; saveDraft(); renderBoleta(); return; }
+      const zb = e.target.closest('[data-zona]');
+      if (zb) { aj.zona = zb.dataset.zona || null; saveDraft(); renderBoleta(); return; }
+      const db = e.target.closest('[data-adj-del]');
+      if (db) {
+        if (db.dataset.adjDel === 'combo') { aj.combo = false; const T = boletaCalc(); if (T.combo.tier) aj.no[`combo:${T.combo.tier.pct}`] = true; }
+        if (db.dataset.adjDel === 'abono') { aj.abono = null; aj.no.abono = true; }
+        saveDraft(); renderBoleta();
+      }
+    });
+    $('#disc-presets').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-preset]');
+      if (!b) return;
+      const i = Number(b.dataset.preset);
+      const p = state.rules.predefinidos[i];
+      const d = disc();
+      if (d.preset === i && d.valor > 0) { d.valor = 0; d.motivo = ''; d.alcance = undefined; d.preset = undefined; }
+      else Object.assign(d, { tipo: p.tipo === 'monto' ? 'monto' : 'pct', valor: Number(p.valor) || 0, motivo: p.nombre || '', alcance: p.alcance === 'total' ? undefined : p.alcance, preset: i });
+      discChanged(); renderBoleta();
+    });
 
     // Boleta: finalizar / PDF
     $('#btn-finalize').addEventListener('click', finalizeBoleta);
@@ -2584,7 +3206,7 @@ if (typeof document !== 'undefined') {
     // Catálogo de servicios
     $('#svc-input').addEventListener('change', (e) => importServicesFile(e.target.files && e.target.files[0]));
     $('#btn-svc-reset').addEventListener('click', clearServices);
-    $('#btn-svc-admin').addEventListener('click', openServicesAdmin);
+    bindRulesEvents();
     $('#btn-svc-export').addEventListener('click', exportServicesCSV);
     $('#adm-search').addEventListener('input', renderAdminList);
     $$('#adm-filter .chip').forEach((c) => c.addEventListener('click', () => { admin.filter = c.dataset.f; renderAdminList(); }));
@@ -2605,22 +3227,47 @@ if (typeof document !== 'undefined') {
     $('#svc-form').addEventListener('input', updateMargin);
     $('#svc-delete').addEventListener('click', deleteServiceFromForm);
 
+    const manualKind = () => ($('#manual-kind .seg-btn.active') || {}).dataset?.kind || 'manual';
+    const renderManualKind = () => {
+      const k = manualKind();
+      const m = Number(state.rules.lab.margen) || 0;
+      $('#manual-price-label').firstChild.textContent = k === 'lab' ? 'Costo del laboratorio (CLP)' : k === 'externo' ? 'Valor externo (CLP)' : 'Precio unitario (CLP)';
+      $('#manual-desc').placeholder = k === 'lab' ? 'Ej. Hemograma + perfil bioquímico' : k === 'externo' ? 'Ej. Cremación individual' : 'Ej. Curación de herida';
+      const c = parsePrice($('#manual-price').value);
+      $('#manual-hint').textContent = k === 'lab'
+        ? `Se cobra costo + ${fmtSmart(m)}% de margen${c > 0 ? ` = ${clp(Math.round(c * (1 + m / 100)))}` : ''}. El tutor no ve el costo.`
+        : k === 'externo' ? 'Pasa directo al tutor (sin margen ni descuentos).' : '';
+    };
+    $$('#manual-kind .seg-btn').forEach((b) => b.addEventListener('click', () => {
+      $$('#manual-kind .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      renderManualKind();
+    }));
+    $('#manual-price').addEventListener('input', renderManualKind);
     $('#btn-add-manual').addEventListener('click', () => {
       $('#manual-form').reset(); $('#manual-qty').value = '1';
+      $$('#manual-kind .seg-btn').forEach((x, i) => x.classList.toggle('active', i === 0));
+      renderManualKind();
       $('#dlg-manual').showModal();
       setTimeout(() => $('#manual-desc').focus(), 50);
     });
     $('#manual-form').addEventListener('submit', (e) => {
       e.preventDefault();
+      const kind = manualKind();
       const desc = $('#manual-desc').value.trim();
-      const precio = parsePrice($('#manual-price').value);
+      let precio = parsePrice($('#manual-price').value);
       const qty = Math.max(1, Math.round(parseNum($('#manual-qty').value) || 1));
       if (!desc) { $('#manual-desc').focus(); return; }
       if (precio == null || precio < 0) { $('#manual-price').focus(); toast('Ingresa un precio válido'); return; }
+      const extra = {};
+      if (kind === 'lab') {
+        const m = Number(state.rules.lab.margen) || 0;
+        extra.costoLab = precio; extra.margenLab = m;
+        precio = Math.round(precio * (1 + m / 100));
+      }
       state.boleta.lines.push({
-        uid: uid(), itemId: null, nombre: desc, categoria: 'manual', origen: 'manual',
+        uid: uid(), itemId: null, nombre: desc, categoria: kind === 'lab' ? 'examen' : kind === 'externo' ? 'externo' : 'manual', origen: 'manual',
         aplicacion: null, dosisInfo: null, consumo: null,
-        modo: 'manual', cantidad: qty, unidad: 'unid.', stepKind: 'int', min: 1, precio
+        modo: 'manual', cantidad: qty, unidad: 'unid.', stepKind: 'int', min: 1, precio, ...extra
       });
       $('#dlg-manual').close();
       saveDraft(); renderBoleta(); updateBadge(true);
@@ -2833,11 +3480,13 @@ if (typeof document !== 'undefined') {
         if (/^gato$/i.test(h.especie || '')) state.settings.especie = 'gato';
         if ('peso' in h || 'especie' in h) migrated = true;
         delete h.peso; delete h.especie;
-        state.boleta = { ...base, ...draft, header: { ...base.header, ...h }, descuento: { ...base.descuento, ...(draft.descuento || {}) } };
+        state.boleta = { ...base, ...draft, header: { ...base.header, ...h }, descuento: { ...base.descuento, ...(draft.descuento || {}) },
+          ajustes: { ...base.ajustes, ...(draft.ajustes || {}), no: { ...((draft.ajustes || {}).no || {}) } } };
       }
       if (migrated) saveDraft(true);
     } catch (e) { console.error('Error cargando datos guardados', e); }
     await loadServices();
+    try { state.rules = mergeRules(await Store.get('rules')); } catch (e) { state.rules = mergeRules(null); }
 
     applyTheme();
     renderNet();
