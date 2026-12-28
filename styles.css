@@ -670,3 +670,15 @@ fieldset.internal legend { font-size: .8rem; font-weight: 700; color: var(--warn
 .import-block .file-btn.big { margin-top: 8px; }
 .empty-hint { text-align: center; padding: 8px 0; }
 .empty-hint .btn { margin-top: 4px; }
+
+/* Ítems incluidos en un servicio (v1.8) */
+.tag-insumo { background: #ece7dc; color: #6b5d43; }
+:root[data-theme="dark"] .tag-insumo { background: #2e2a22; color: #d6c9ab; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tag-insumo { background: #2e2a22; color: #d6c9ab; } }
+.inc-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.inc-list li { display: flex; align-items: center; gap: 8px; background: var(--surface-2); border-radius: 10px; padding: 4px 6px; font-size: .9rem; }
+.inc-list li span { flex: 1; }
+.inc-eye, .inc-del { border: 0; background: transparent; font-size: 1.05rem; cursor: pointer; padding: 4px 6px; border-radius: 8px; color: inherit; }
+.inc-eye:hover, .inc-del:hover { background: var(--surface); }
+#svc-incluye-add { width: 100%; }
+#lines li.line-oculta { opacity: .72; border-style: dashed; }

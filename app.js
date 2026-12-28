@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
@@ -101,7 +101,9 @@ const CSV_COLUMNS = [
   'dosis_min_perro_mg_kg', 'dosis_max_perro_mg_kg', 'dosis_min_gato_mg_kg', 'dosis_max_gato_mg_kg',
   'permite_fraccionar', 'unidad_cobro', 'precio_venta', 'stock_actual', 'volumen_envase_ml'
 ];
-const CATEGORIES = ['medicamento', 'vacuna', 'antiparasitario', 'servicio'];
+const CATEGORIES = ['medicamento', 'vacuna', 'antiparasitario', 'servicio', 'insumo'];
+/* Columnas opcionales (vet_app las agrega al final): servicios que incluyen el ítem (S1+S2) y si el tutor lo ve. */
+const CSV_OPTIONAL = ['incluido_en', 'mostrar_tutor'];
 const ADMIN_UNITS = ['ml', 'gotas', 'mg', 'tableta'];
 const COBROS = ['por_ml', 'por_frasco', 'por_unidad'];
 
@@ -155,7 +157,8 @@ function buildCatalog(text) {
 
   const header = rows[0].map((h) => norm(h).replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, ''));
   const idx = {};
-  CSV_COLUMNS.forEach((c) => { idx[c] = header.indexOf(c); });
+  [...CSV_COLUMNS, ...CSV_OPTIONAL].forEach((c) => { idx[c] = header.indexOf(c); });
+  const hasIncluye = idx.incluido_en >= 0;
   const missing = CSV_COLUMNS.filter((c) => idx[c] < 0);
   if (missing.length) {
     throw new Error(`Faltan columnas en el CSV: ${missing.join(', ')}. Revisa que el separador sea punto y coma (;).`);
@@ -167,19 +170,25 @@ function buildCatalog(text) {
   for (let r = 1; r < rows.length; r++) {
     const row = rows[r];
     const line = r + 1;
-    const get = (c) => (row[idx[c]] == null ? '' : String(row[idx[c]]).trim());
+    const get = (c) => (idx[c] < 0 || row[idx[c]] == null ? '' : String(row[idx[c]]).trim());
 
     const id = parseNum(get('id'));
     const nombre = get('nombre');
     if (id == null || !nombre) { warnings.push(`Fila ${line}: sin id o nombre, se omitió.`); continue; }
 
-    let categoria = norm(get('categoria'));
-    if (!CATEGORIES.includes(categoria)) {
-      warnings.push(`Fila ${line} (${nombre}): categoría “${get('categoria')}” desconocida, se trató como medicamento.`);
-      categoria = 'medicamento';
-    }
+    // Categoría: las conocidas se usan tal cual; una propia (ej. "Sedantes") se muestra con su nombre y se calcula
+    // como medicamento (o como insumo si tipo_item = insumo).
     let tipo = norm(get('tipo_item'));
-    if (tipo !== 'clinico' && tipo !== 'servicio') tipo = categoria === 'servicio' ? 'servicio' : 'clinico';
+    let categoria = norm(get('categoria'));
+    let catNombre = null;
+    if (!CATEGORIES.includes(categoria)) {
+      if (!get('categoria') || (tipo !== 'clinico' && tipo !== 'insumo')) {
+        warnings.push(`Fila ${line} (${nombre}): categoría “${get('categoria')}” desconocida, se trató como medicamento.`);
+      } else catNombre = get('categoria');
+      categoria = tipo === 'insumo' ? 'insumo' : 'medicamento';
+    }
+    if (!['clinico', 'servicio', 'insumo'].includes(tipo)) tipo = categoria === 'servicio' ? 'servicio' : categoria === 'insumo' ? 'insumo' : 'clinico';
+    if (tipo === 'insumo') categoria = 'insumo';
 
     const tipoConc = norm(get('tipo_concentracion_origen')).replace(/\s+/g, '_');
     let unidad = normUnit(get('unidad_admin'));
@@ -188,6 +197,7 @@ function buildCatalog(text) {
       unidad = 'dosis_fija';
     }
     if (tipo === 'servicio') unidad = '';
+    if (tipo === 'insumo') unidad = 'dosis_fija';
 
     let cobro = norm(get('unidad_cobro'));
     if (!COBROS.includes(cobro)) {
@@ -196,6 +206,7 @@ function buildCatalog(text) {
     }
 
     let precio = parsePrice(get('precio_venta'));
+    if (precio == null && tipo === 'insumo') precio = 0;   // los insumos no se cobran
     if (precio == null) { warnings.push(`Fila ${line} (${nombre}): precio vacío o inválido, se usó $0.`); precio = 0; }
 
     let gpm = parseNum(get('gotas_por_ml'));
@@ -223,7 +234,10 @@ function buildCatalog(text) {
       cobro,
       precio,
       stock: parseNum(get('stock_actual')),
-      vol: vol > 0 ? vol : null
+      vol: vol > 0 ? vol : null,
+      catNombre,
+      incluidoEn: codeList(get('incluido_en')),
+      mostrar: get('mostrar_tutor') === '1' ? true : get('mostrar_tutor') === '0' ? false : null
     };
 
     if (tipo === 'clinico' && ['ml', 'gotas', 'tableta'].includes(unidad) && !item.conc) {
@@ -239,9 +253,9 @@ function buildCatalog(text) {
   const items = Array.from(byId.values()).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }));
   if (!items.length) throw new Error('No se encontró ningún ítem válido en el archivo.');
 
-  const counts = { medicamento: 0, vacuna: 0, antiparasitario: 0, servicio: 0 };
+  const counts = { medicamento: 0, vacuna: 0, antiparasitario: 0, servicio: 0, insumo: 0 };
   items.forEach((it) => { counts[it.categoria] = (counts[it.categoria] || 0) + 1; });
-  return { items, warnings, counts };
+  return { items, warnings, counts, hasIncluye };
 }
 
 /* =====================================================================
@@ -414,7 +428,7 @@ function fmtCobroQty(cantidad, unidad) {
 
 /** “Cobro: 2 frascos × $1.200” | “0.40 mL × $3.300/mL” */
 function cobroText(line) {
-  if (line.incluido) return 'Incluido en el servicio (no se cobra)';
+  if (line.incluido) return `Incluido en el servicio${line.incluidoEn ? ` ${line.incluidoEn}` : ''} (no se cobra)`;
   if (line.aCotizar && !line.precio) return 'A cotizar';
   const suf = line.unidad === 'mL' ? '/mL' : '';
   return `${fmtCobroQty(line.cantidad, line.unidad)} × ${clp(line.precio)}${suf}`;
@@ -532,6 +546,41 @@ function sedationCodeForWeight(kg) {
 /** Insumos básicos ya incluidos en el precio de los servicios (nunca se cobran aparte). */
 const BASIC_SUPPLY_RE = /\b(jeringas?|agujas?|algod[oó]n|gasas?|guantes?|t[oó]rulas?)\b/i;
 function isBasicSupply(nombre) { return BASIC_SUPPLY_RE.test(String(nombre || '')); }
+
+/* =====================================================================
+   ÍTEMS INCLUIDOS EN UN SERVICIO (no se cobran; pueden ir ocultos al tutor)
+   ===================================================================== */
+/** Insumo que nunca se cobra: categoría insumo del CSV o nombre de insumo básico (jeringa, guantes…). */
+function isFreeSupply(item) { return !!item && (item.tipo === 'insumo' || isBasicSupply(item.nombre)); }
+/** ¿El tutor ve el ítem cuando va sin cobro? Por defecto: con dosis sí, insumos no. */
+function showsToTutor(item) { return item.mostrar != null ? !!item.mostrar : !isFreeSupply(item); }
+/** Código del servicio de la boleta que incluye este ítem (o null). */
+function includingService(item, lines) {
+  if (!item || !Array.isArray(item.incluidoEn) || !item.incluidoEn.length) return null;
+  const l = (lines || []).find((x) => x.svc && item.incluidoEn.includes(String(x.svc.codigo).toUpperCase()));
+  return l ? l.svc.codigo : null;
+}
+/** Cómo va un ítem en la boleta según los servicios presentes: {incluido, svc, oculto}. */
+function inclusionFor(item, lines) {
+  const svc = includingService(item, lines);
+  if (isFreeSupply(item) || svc) return { incluido: true, svc, oculto: !showsToTutor(item) };
+  return { incluido: false, svc: null, oculto: false };
+}
+/** Actualiza en cada línea de producto si va incluida (y si se oculta). Respeta lo elegido a mano en la línea:
+ *  forzarCobro (se cobra igual) y verTutor (true/false: mostrar u ocultar). Devuelve las líneas. */
+function applyInclusion(lines, byId) {
+  (lines || []).forEach((l) => {
+    if (l.itemId == null || l.svc || l.origen === 'manual') return;
+    const it = byId && byId.get ? byId.get(l.itemId) : null;
+    if (!it) return;
+    const inc = l.forzarCobro ? { incluido: false, svc: null, oculto: false } : inclusionFor(it, lines);
+    l.incluido = inc.incluido;
+    l.incluidoEn = inc.svc;
+    l.oculto = inc.incluido ? (l.verTutor != null ? !l.verTutor : inc.oculto) : false;
+    if (inc.incluido && !l.precio && it.precio && !isFreeSupply(it)) l.precio = it.precio;   // boletas antiguas guardaban $0
+  });
+  return lines;
+}
 
 /* =====================================================================
    DESCUENTOS Y RECARGOS — reglas configurables y motor de cálculo
@@ -760,6 +809,7 @@ function rulesToRows(R) {
 
 /** Etiqueta de precio para listas. */
 function priceLabel(item) {
+  if (item.tipo === 'insumo') return 'No se cobra';
   const p = clp(item.precio);
   if (item.tipo === 'servicio') return p;
   if (item.cobro === 'por_ml') return `${p}/mL`;
@@ -816,8 +866,8 @@ function fmtBytes(b) {
   return `${round(b / 1073741824, 2)} GB`;
 }
 
-const CAT_LABEL = { medicamento: 'Medicamento', vacuna: 'Vacuna', antiparasitario: 'Antiparasitario', servicio: 'Servicio' };
-function catTag(item) { return `<span class="tag tag-${esc(item.categoria)}">${esc(CAT_LABEL[item.categoria] || item.categoria)}</span>`; }
+const CAT_LABEL = { medicamento: 'Medicamento', vacuna: 'Vacuna', antiparasitario: 'Antiparasitario', servicio: 'Servicio', insumo: 'Insumo' };
+function catTag(item) { return `<span class="tag tag-${esc(item.categoria)}">${esc(item.catNombre || CAT_LABEL[item.categoria] || item.categoria)}</span>`; }
 
 const UNIT_LABEL = { ml: 'mL', gotas: 'gotas', tableta: 'tabletas', mg: 'mg' };
 
@@ -843,7 +893,7 @@ if (typeof module !== 'undefined' && module.exports) {
     round, snap, clp, parseNum, parsePrice, parseCSV, decodeBytes, buildCatalog, getRange, stepFor,
     roundAdmin, stepAdmin, computeExact, appliedFromRounded, computeBilling, cobroText, lineSubtotal,
     fmtFixed, fmtSmart, priceLabel, nameHints, discountAmount, buildServices, servicePriceLabel,
-    sedationCodeForWeight, isBasicSupply, servicesToCSV, applyRuleRows, rulesToRows, DEFAULT_RULES, mergeRules, computeTotals, detectHorario, comboTier, lineGross, discountLabel, lineStockUse, fmtBytes
+    sedationCodeForWeight, isBasicSupply, isFreeSupply, showsToTutor, includingService, inclusionFor, applyInclusion, servicesToCSV, applyRuleRows, rulesToRows, DEFAULT_RULES, mergeRules, computeTotals, detectHorario, comboTier, lineGross, discountLabel, lineStockUse, fmtBytes
   };
 }
 
@@ -1077,7 +1127,7 @@ if (typeof document !== 'undefined') {
     if (!state.calc.showResults && selectedItem()) { ul.innerHTML = ''; return; }
 
     const q = norm($('#search').value);
-    const list = state.catalog.filter((it) => it.tipo === 'clinico'
+    const list = state.catalog.filter((it) => (it.tipo === 'clinico' || it.tipo === 'insumo')
       && (state.calc.filter === 'todos' || it.categoria === state.calc.filter)
       && (!q || norm(it.nombre).includes(q) || norm(it.concTexto).includes(q)));
 
@@ -1087,6 +1137,14 @@ if (typeof document !== 'undefined') {
         <span class="name">${esc(it.nombre)}</span>
         <span class="meta">${catTag(it)}<span>${esc(it.concTexto || '')}</span><span class="price">${esc(priceLabel(it))}</span>${stockTag(it, effStock(it))}</span>
       </button></li>`).join('');
+  }
+
+  /** Etiqueta del ítem en la Calculadora: incluido en un servicio de la boleta / insumo que no se cobra. */
+  function inclusionTag(item) {
+    const inc = inclusionFor(item, state.boleta.lines);
+    if (inc.incluido) return `<span class="tag tag-ok">${inc.svc ? `Incluido en ${esc(inc.svc)}` : 'Insumo incluido'}: no se cobra${inc.oculto ? ' · oculto al tutor' : ''}</span>`;
+    if (item.incluidoEn && item.incluidoEn.length) return `<span class="tag">Incluido en ${esc(item.incluidoEn.join(', '))}</span>`;
+    return '';
   }
 
   function defaultDose(item) {
@@ -1126,7 +1184,7 @@ if (typeof document !== 'undefined') {
       <div class="calc-head">
         <div>
           <h3>${esc(item.nombre)}</h3>
-          <div class="meta">${catTag(item)}<span>${esc(item.concTexto || '')}</span><span class="price">${esc(priceLabel(item))}</span>${isBasicSupply(item.nombre) ? '<span class="tag tag-ok">Insumo incluido: no se cobra</span>' : ''}${stockTag(item, effStock(item))}${stockInfo(item)}</div>
+          <div class="meta">${catTag(item)}<span>${esc(item.concTexto || '')}</span><span class="price">${esc(priceLabel(item))}</span>${inclusionTag(item)}${stockTag(item, effStock(item))}${stockInfo(item)}</div>
         </div>
         <button type="button" class="link-btn" id="btn-change">Cambiar</button>
       </div>
@@ -1303,10 +1361,14 @@ if (typeof document !== 'undefined') {
       html += `<div class="bill-line"><span>Cobro por unidad</span><b>${esc(cobroText(b))}</b></div>`;
     }
     if (b.warn) html += `<div class="alert info">${esc(b.warn)}</div>`;
-    html += `<div class="bill-total"><span>Subtotal</span><strong>${clp(b.subtotal)}</strong></div>`;
+    const inc = inclusionFor(c.item, state.boleta.lines);
+    if (inc.incluido) {
+      html += `<div class="bill-total"><span>Subtotal</span><strong>Incluido${inc.svc ? ` en ${esc(inc.svc)}` : ''}</strong></div>
+        <p class="muted" style="margin:6px 0 0;font-size:.85rem">No se cobra. ${inc.oculto ? 'No sale en la boleta del tutor (solo descuenta stock).' : 'Sale en la boleta con la dosis, sin precio.'}</p>`;
+    } else html += `<div class="bill-total"><span>Subtotal</span><strong>${clp(b.subtotal)}</strong></div>`;
     box.innerHTML = html;
     btn.disabled = false;
-    btn.textContent = `＋ Agregar a boleta · ${clp(b.subtotal)}`;
+    btn.textContent = inc.incluido ? `＋ Agregar a boleta · Incluido${inc.svc ? ` en ${inc.svc}` : ''}` : `＋ Agregar a boleta · ${clp(b.subtotal)}`;
   }
 
   function addCalcToBoleta() {
@@ -1334,15 +1396,14 @@ if (typeof document !== 'undefined') {
       min: b.min,
       precio: b.precio
     };
-    if (isBasicSupply(c.item.nombre)) {      // insumo básico: ya incluido en el precio del servicio
-      line.incluido = true;
-      line.precio = 0;
-    }
     state.boleta.lines.push(line);
+    applyInclusion(state.boleta.lines, state.byId);   // ¿va incluido en un servicio de la boleta?
     saveDraft();
     updateBadge(true);
     renderCalcPanel(); // refresca el stock local mostrado
-    toast(`Agregado: ${c.item.nombre} · ${clp(lineSubtotal(line))}`);
+    toast(line.incluido
+      ? `Agregado: ${c.item.nombre} · incluido${line.incluidoEn ? ` en ${line.incluidoEn}` : ''}${line.oculto ? ' (oculto al tutor)' : ''}`
+      : `Agregado: ${c.item.nombre} · ${clp(lineSubtotal(line))}`);
   }
 
   /* ================= BOLETA ================= */
@@ -1364,7 +1425,10 @@ if (typeof document !== 'undefined') {
     if (!b.ajustes.no) b.ajustes.no = {};
     return b.ajustes;
   }
-  function boletaCalc(b = state.boleta) { return computeTotals(b.lines, state.rules, boletaAj(b), b.descuento); }
+  function boletaCalc(b = state.boleta) {
+    if (b === state.boleta) applyInclusion(b.lines, state.byId);   // ítems incluidos según los servicios de la boleta
+    return computeTotals(b.lines, state.rules, boletaAj(b), b.descuento);
+  }
   function boletaSubtotal(b = state.boleta) { return boletaCalc(b).gross; }
   function boletaDiscount(b = state.boleta) { return boletaCalc(b).manual.monto; }
   function boletaTotal(b = state.boleta) { return boletaCalc(b).total; }
@@ -1554,6 +1618,13 @@ if (typeof document !== 'undefined') {
         if (l.svc && l.svc.incluye) det.push(`<div class="svc-desc">Incluye: ${esc(l.svc.incluye)}</div>`);
         det.push(`<div>Cobro: ${esc(cobroText(l))}${l.svc && (l.svc.desde || l.aCotizar || l.svc.precioLista == null)
           ? ' <button type="button" class="link-btn inline" data-act="price">Editar valor</button>' : ''}</div>`);
+        if (l.incluido) {
+          det.push(`<div class="adj-note">${l.oculto ? '🙈 Oculto al tutor: no sale en la boleta ni en el PDF' : '👁 El tutor lo ve, sin precio'}
+            · <button type="button" class="link-btn inline" data-act="ver">${l.oculto ? 'Mostrar' : 'Ocultar'}</button>
+            · <button type="button" class="link-btn inline" data-act="cobrar">Cobrar aparte</button></div>`);
+        } else if (l.forzarCobro) {
+          det.push('<div class="adj-note">Se cobra aparte · <button type="button" class="link-btn inline" data-act="cobrar">Volver a incluir en el servicio</button></div>');
+        }
         const li = T.info.get(l.uid) || { amount: lineSubtotal(l), disc: 0, net: lineSubtotal(l) };
         if (li.minimo) det.push(`<div class="adj-note">Cargo mínimo por medicamento aplicado: ${esc(clp(li.amount))}</div>`);
         if (li.disc) det.push(`<div class="adj-note neg">Desc. servicios adicionales ${esc(fmtSmart(T.combo.tier.pct))}%: −${esc(clp(li.disc))}</div>`);
@@ -1565,7 +1636,7 @@ if (typeof document !== 'undefined') {
           det.push(`<div class="stock-use${eff < 0 ? ' neg' : ''}">Stock: −${esc(fmtSmart(use, 2))} → quedan ${esc(fmtSmart(eff, 2))}</div>`);
         }
         return `
-          <li data-uid="${esc(l.uid)}">
+          <li data-uid="${esc(l.uid)}"${l.oculto ? ' class="line-oculta"' : ''}>
             <div class="line-head">
               <span class="name">${l.svc ? `<span class="svc-code">${esc(l.svc.codigo)}</span>` : ''}${esc(l.nombre)}</span>
               <button type="button" class="line-remove" data-act="del" aria-label="Quitar línea">✕</button>
@@ -1577,7 +1648,7 @@ if (typeof document !== 'undefined') {
                 <span class="q">${esc(fmtCobroQty(l.cantidad, l.unidad))}</span>
                 <button type="button" data-act="plus" aria-label="Aumentar cantidad cobrada">+</button>
               </div>
-              <span class="line-sub">${li.disc ? `<s>${clp(li.amount)}</s> ` : ''}${clp(li.net)}</span>
+              <span class="line-sub">${l.incluido ? 'Incluido' : `${li.disc ? `<s>${clp(li.amount)}</s> ` : ''}${clp(li.net)}`}</span>
             </div>
           </li>`;
       }).join('');
@@ -1621,13 +1692,14 @@ if (typeof document !== 'undefined') {
     if (h.tutor) out.push(`Tutor: ${h.tutor}`);
     out.push('');
     out.push('*Detalle:*');
-    if (!rec.lines.length) out.push('(sin ítems)');
-    rec.lines.forEach((l, i) => {
+    const visibles = rec.lines.filter((l) => !l.oculto);   // los ocultos (jeringas, guantes…) no los ve el tutor
+    if (!visibles.length) out.push('(sin ítems)');
+    visibles.forEach((l, i) => {
       out.push(`${i + 1}. ${l.nombre}`);
       if (l.aplicacion) out.push(`   Aplicado: ${l.aplicacion.replace(/^Aplicar /, '')}`);
       if (l.consumo) out.push(`   ${l.consumo}`);
       const amt = recLineAmount(l);
-      out.push(`   ${l.incluido ? cobroText(l) : amt > lineSubtotal(l) ? 'Cargo mínimo por aplicación' : cobroText(l)} = ${clp(amt)}`);
+      out.push(l.incluido ? '   Incluido en el servicio' : `   ${amt > lineSubtotal(l) ? 'Cargo mínimo por aplicación' : cobroText(l)} = ${clp(amt)}`);
     });
     out.push('');
     const ajs = recAjustes(rec);
@@ -1731,7 +1803,46 @@ if (typeof document !== 'undefined') {
     remoto: 'Remoto (sin visita)'
   };
   const IVA = 0.19;
-  const admin = { filter: 'todos', editing: null };
+  const admin = { filter: 'todos', editing: null, incluye: new Map() };
+
+  /* --- Ítems incluidos en el servicio que se edita (copia de trabajo: itemId → ¿lo ve el tutor?) --- */
+  const incLabel = (it) => `${it.nombre} · ${it.catNombre || CAT_LABEL[it.categoria] || it.categoria}`;
+  function renderIncluyeEditor() {
+    const ul = $('#svc-incluye-list');
+    ul.innerHTML = admin.incluye.size ? [...admin.incluye].map(([id, ver]) => {
+      const it = state.byId.get(id);
+      return `<li><button type="button" class="inc-eye" data-inc-ver="${esc(id)}" title="${ver ? 'El tutor lo ve (sin precio)' : 'Oculto al tutor'}">${ver ? '👁' : '🙈'}</button>
+        <span>${esc(it ? incLabel(it) : `Ítem ${id}`)}</span><button type="button" class="inc-del" data-inc-del="${esc(id)}" aria-label="Quitar">✕</button></li>`;
+    }).join('') : '<li class="muted">Ninguno.</li>';
+    $('#svc-incluye-opts').innerHTML = state.catalog.filter((it) => (it.tipo === 'clinico' || it.tipo === 'insumo') && !admin.incluye.has(it.id))
+      .map((it) => `<option value="${esc(incLabel(it))}">`).join('');
+  }
+  function addIncluyeFromInput() {
+    const inp = $('#svc-incluye-add');
+    const v = inp.value.trim();
+    const it = state.catalog.find((x) => incLabel(x) === v || x.nombre === v);
+    if (!it) return;
+    admin.incluye.set(it.id, showsToTutor(it));
+    inp.value = '';
+    renderIncluyeEditor();
+  }
+  /** Guarda en el catálogo qué ítems incluye el servicio (códigos en item.incluidoEn) y si el tutor los ve. */
+  async function saveIncluye(oldCode, newCode) {
+    const codes = [oldCode, newCode].filter(Boolean).map((c) => String(c).toUpperCase());
+    let changed = false;
+    state.catalog.forEach((it) => {
+      const before = JSON.stringify([it.incluidoEn || [], it.mostrar]);
+      let list = (it.incluidoEn || []).filter((c) => !codes.includes(c));
+      if (newCode && admin.incluye.has(it.id)) {
+        list = [...list, String(newCode).toUpperCase()];
+        const ver = admin.incluye.get(it.id);
+        it.mostrar = ver === (isFreeSupply(it) ? false : true) && it.mostrar == null ? null : ver;
+      }
+      it.incluidoEn = list;
+      if (JSON.stringify([it.incluidoEn, it.mostrar]) !== before) changed = true;
+    });
+    if (changed) await Store.set('catalog', state.catalog);
+  }
 
   function servicesLocal() { return state.services.length > 0; }
 
@@ -1790,6 +1901,10 @@ if (typeof document !== 'undefined') {
     f.incluyeTraslado.checked = !!v.incluyeTraslado; f.comboDesc.checked = !!v.comboDesc; f.desde.checked = !!v.desde;
     f.aCotizar.checked = !!v.aCotizar && v.precio == null ? true : !!v.aCotizar; f.recargoHorario.checked = !!v.recargoHorario; f.activo.checked = v.activo !== false;
     $('#svc-cat-list').innerHTML = [...new Set(state.services.map((x) => x.categoria))].map((c) => `<option value="${esc(c)}">`).join('');
+    admin.incluye = new Map(s ? state.catalog.filter((it) => (it.incluidoEn || []).includes(String(s.codigo).toUpperCase()))
+      .map((it) => [it.id, showsToTutor(it)]) : []);
+    $('#svc-incluye-add').value = '';
+    renderIncluyeEditor();
     updateMargin();
     $('#dlg-svc-edit').showModal();
   }
@@ -1843,6 +1958,7 @@ if (typeof document !== 'undefined') {
       const i = state.services.findIndex((x) => x.codigo === admin.editing);
       if (i >= 0) state.services[i] = item; else state.services.push(item);
     } else state.services.push(item);
+    await saveIncluye(admin.editing, codigo);
     $('#dlg-svc-edit').close();
     await persistServices(`${admin.editing ? 'Guardado' : 'Creado'}: ${codigo} · ${nombre}`);
   }
@@ -1855,6 +1971,7 @@ if (typeof document !== 'undefined') {
       `"${s.nombre}" se quitará del catálogo de servicios. Las boletas ya guardadas no cambian. Si solo quieres dejar de ofrecerlo, mejor desactívalo.`, 'Sí, eliminar');
     if (!ok) return;
     state.services = state.services.filter((x) => x.codigo !== code);
+    await saveIncluye(code, null);
     $('#dlg-svc-edit').close();
     await persistServices(`Eliminado: ${code}`);
   }
@@ -2293,7 +2410,7 @@ if (typeof document !== 'undefined') {
     }
 
     // 3. Productos (inventario)
-    const prods = state.catalog.filter((it) => it.tipo !== 'servicio' && it.precio > 0 && !isBasicSupply(it.nombre));
+    const prods = state.catalog.filter((it) => it.tipo !== 'servicio' && it.precio > 0 && !isFreeSupply(it));
     if (prods.length) {
       section('Medicamentos, vacunas y productos');
       const order = ['vacuna', 'antiparasitario', 'medicamento'];
@@ -2670,17 +2787,18 @@ if (typeof document !== 'undefined') {
     y += 72;
 
     tableHead();
-    if (!rec.lines.length) {
+    const visibles = rec.lines.filter((l) => !l.oculto);   // los ocultos al tutor no salen en el PDF
+    if (!visibles.length) {
       P.text(M + 8, y + 18, '(sin ítems)', { size: 10, color: C.muted });
       y += 28;
     }
-    rec.lines.forEach((l, i) => {
+    visibles.forEach((l, i) => {
       const nameL = P.wrap(l.nombre, cols.descW, 10, true);
       const det = [];
       if (l.aplicacion) det.push(l.aplicacion + (l.dosisInfo ? ` · ${l.dosisInfo}` : ''));
       if (l.consumo) det.push(l.consumo);
       if (l.svc && l.svc.incluye) det.push(`Incluye: ${l.svc.incluye}`);
-      if (l.incluido) det.push('Insumo incluido en el servicio (no se cobra)');
+      if (l.incluido) det.push('Incluido en el servicio (no se cobra)');
       const amt = recLineAmount(l);
       if (!l.incluido && amt > lineSubtotal(l)) det.push('Cargo mínimo por medicamento aplicado');
       if (l.disc) det.push(`Descuento servicios adicionales: -${clp(l.disc)} (queda ${clp(amt - l.disc)})`);
@@ -2694,7 +2812,7 @@ if (typeof document !== 'undefined') {
       P.text(cols.cant, y + 17, fmtCobroQty(l.cantidad, l.unidad), { size: 10, align: 'right', color: C.text });
       const cotizar = l.aCotizar && !l.precio;
       P.text(cols.unit, y + 17, cotizar ? 'A cotizar' : l.incluido ? 'Incluido' : clp(l.precio) + (l.unidad === 'mL' ? '/mL' : ''), { size: 10, align: 'right', color: C.text });
-      P.text(cols.sub, y + 17, cotizar ? 'A cotizar' : clp(amt), { size: 10, bold: true, align: 'right', color: C.text });
+      P.text(cols.sub, y + 17, cotizar ? 'A cotizar' : l.incluido ? 'Incluido' : clp(amt), { size: 10, bold: true, align: 'right', color: C.text });
       y += rowH;
       P.line(M, y, R, y, { color: C.line, width: 0.5 });
     });
@@ -2790,7 +2908,7 @@ if (typeof document !== 'undefined') {
         { header: 'Costo lab / externo (interno)', width: 13, type: 'clp' }, { header: 'Stock descontado', width: 11, type: 'num' }
       ],
       rows: recs.flatMap((r) => r.lines.map((l) => [r.numero, r.fecha, (r.header || {}).paciente, l.svc ? l.svc.codigo : '', l.itemId, l.nombre,
-        l.svc ? `Servicio · ${l.svc.categoria}` : l.incluido ? `${l.categoria} (insumo incluido)` : l.categoria, (l.aplicacion || '').replace(/^Aplicar /, ''), l.dosisInfo, l.cantidad, l.unidad, l.precio,
+        l.svc ? `Servicio · ${l.svc.categoria}` : l.incluido ? `${l.categoria} (incluido${l.incluidoEn ? ` en ${l.incluidoEn}` : ''}${l.oculto ? ', oculto al tutor' : ''})` : l.categoria, (l.aplicacion || '').replace(/^Aplicar /, ''), l.dosisInfo, l.cantidad, l.unidad, l.precio,
         recLineAmount(l), l.disc || 0, recLineNet(l), l.costoLab != null ? l.costoLab : null, l.stockUse || 0]))
     };
     const u = usedMaps();
@@ -3066,7 +3184,11 @@ if (typeof document !== 'undefined') {
     try {
       const buf = await file.arrayBuffer();
       const text = decodeBytes(buf);
-      let { items, warnings, counts } = buildCatalog(text);
+      let { items, warnings, counts, hasIncluye } = buildCatalog(text);
+      if (!hasIncluye) {   // CSV sin las columnas nuevas: se conserva lo configurado en este teléfono
+        const prev = new Map(state.catalog.map((it) => [it.id, it]));
+        items.forEach((it) => { const o = prev.get(it.id); if (o) { it.incluidoEn = o.incluidoEn || []; it.mostrar = o.mostrar != null ? o.mostrar : null; } });
+      }
       const meta = { fecha: new Date().toISOString(), archivo: file.name, counts, total: items.length, warnings };
       // ¿Mantener los descuentos de stock locales o empezar desde el stock del nuevo CSV?
       const pend = usedMaps().hist.size;
@@ -3094,7 +3216,7 @@ if (typeof document !== 'undefined') {
       renderCatalogView();
       renderResults();
       renderCalcPanel();
-      const msg = `Catálogo actualizado: ${counts.medicamento} medicamentos, ${counts.vacuna} vacunas, ${counts.antiparasitario} antiparasitarios${counts.servicio ? ` (${counts.servicio} ${counts.servicio === 1 ? 'servicio ignorado' : 'servicios ignorados'}: se usa servicios.csv)` : ''}`;
+      const msg = `Catálogo actualizado: ${counts.medicamento} medicamentos, ${counts.vacuna} vacunas, ${counts.antiparasitario} antiparasitarios${counts.insumo ? `, ${counts.insumo} insumos` : ''}${counts.servicio ? ` (${counts.servicio} ${counts.servicio === 1 ? 'servicio ignorado' : 'servicios ignorados'}: se usa servicios.csv)` : ''}`;
       $('#import-warnings').insertAdjacentHTML('afterbegin', `<div class="ok-box">✔ ${esc(msg)}</div>`);
       toast(msg, 4000);
     } catch (e) {
@@ -3317,7 +3439,9 @@ if (typeof document !== 'undefined') {
       if (!line) return;
       const act = btn.dataset.act;
       if (act === 'price') { editLinePrice(line); return; }
-      if (act === 'del') state.boleta.lines = state.boleta.lines.filter((l) => l !== line);
+      if (act === 'ver') line.verTutor = !!line.oculto;          // muestra si estaba oculto y viceversa
+      else if (act === 'cobrar') { line.forzarCobro = !line.forzarCobro; line.verTutor = null; }
+      else if (act === 'del') state.boleta.lines = state.boleta.lines.filter((l) => l !== line);
       else lineStep(line, act === 'plus' ? 1 : -1);
       saveDraft(); renderBoleta();
     });
@@ -3372,6 +3496,14 @@ if (typeof document !== 'undefined') {
     $('#svc-form').addEventListener('submit', (e) => { e.preventDefault(); saveServiceForm(); });
     $('#svc-form').addEventListener('input', updateMargin);
     $('#svc-delete').addEventListener('click', deleteServiceFromForm);
+    $('#svc-incluye-add').addEventListener('change', addIncluyeFromInput);
+    $('#svc-incluye-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addIncluyeFromInput(); } });
+    $('#svc-incluye-list').addEventListener('click', (e) => {
+      const v = e.target.closest('[data-inc-ver]'), d = e.target.closest('[data-inc-del]');
+      const key = (b, k) => { const raw = b.dataset[k]; const n = Number(raw); return admin.incluye.has(n) ? n : raw; };
+      if (v) { const id = key(v, 'incVer'); admin.incluye.set(id, !admin.incluye.get(id)); renderIncluyeEditor(); }
+      if (d) { admin.incluye.delete(key(d, 'incDel')); renderIncluyeEditor(); }
+    });
 
     const manualKind = () => ($('#manual-kind .seg-btn.active') || {}).dataset?.kind || 'manual';
     const renderManualKind = () => {

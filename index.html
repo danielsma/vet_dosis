@@ -60,6 +60,7 @@
           <button type="button" class="chip" data-filter="medicamento">Medicamentos</button>
           <button type="button" class="chip" data-filter="vacuna">Vacunas</button>
           <button type="button" class="chip" data-filter="antiparasitario">Antiparasitarios</button>
+          <button type="button" class="chip" data-filter="insumo">Insumos</button>
         </div>
         <ul id="results" class="result-list"></ul>
       </div>
@@ -403,6 +404,15 @@
           <label class="check"><input type="checkbox" name="comboDesc"><span>Aplica descuento combo</span></label>
           <label class="check"><input type="checkbox" name="recargoHorario"><span>Recibe recargo horario</span></label>
         </div>
+        <fieldset class="internal" id="svc-incluye-box">
+          <legend>📦 Medicamentos e insumos incluidos (no se cobran aparte)</legend>
+          <p class="muted" style="margin:0 0 8px;font-size:.85rem">Si este servicio está en la boleta, estos ítems salen como “Incluido en el servicio”, sin precio.
+            👁 = el tutor lo ve (sin precio) · 🙈 = oculto (solo descuenta stock). Toca el ojo para cambiarlo (vale para ese producto en todos los servicios).
+            Si importas un CSV de vet_app que trae esta información, manda lo del CSV.</p>
+          <ul id="svc-incluye-list" class="inc-list"></ul>
+          <input id="svc-incluye-add" type="text" list="svc-incluye-opts" autocomplete="off" placeholder="Agregar: escribe el nombre del medicamento o insumo…">
+          <datalist id="svc-incluye-opts"></datalist>
+        </fieldset>
         <fieldset class="internal">
           <legend>🔒 Solo uso interno (nunca lo ve el tutor)</legend>
           <div class="form-grid">
