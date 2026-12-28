@@ -112,6 +112,7 @@ La pestaña **Servicios** tiene tres secciones: **Servicios** (subir/editar serv
 | `regla_lab` | — | % de margen | `LAB … 30` |
 
   Al importar, las secciones presentes en el archivo reemplazan las de la app; las que no vienen no cambian. "Exportar servicios.csv" incluye servicios y reglas.
+  Cada regla conserva el código, nombre, explicación y orden con que vino en el archivo, así que exportar devuelve el mismo servicios.csv (compatible con vet_app). Las reglas inactivas de combo, mascota, packs, zonas y predefinidos no se guardan en el teléfono.
 
 ## Ítems incluidos en un servicio e insumos (v1.8)
 
