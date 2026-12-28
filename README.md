@@ -113,6 +113,13 @@ La pestaña **Servicios** tiene tres secciones: **Servicios** (subir/editar serv
 
   Al importar, las secciones presentes en el archivo reemplazan las de la app; las que no vienen no cambian. "Exportar servicios.csv" incluye servicios y reglas.
 
+## Ítems incluidos en un servicio e insumos (v1.8)
+
+- **CSV de productos:** además de las 18 columnas, acepta 2 opcionales al final (vet_app las agrega): `incluido_en` (servicios que incluyen el ítem, ej. `S1+S2+S3`) y `mostrar_tutor` (`1` = sale en la boleta sin precio · `0` = oculto). Un CSV sin esas columnas sigue funcionando y conserva lo configurado en el teléfono.
+- **Categorías propias** (ej. `Sedantes`) se muestran con su nombre y se calculan como medicamento. **Insumos** (`tipo_item = insumo`) se buscan con el filtro *Insumos*, no se cobran y descuentan stock.
+- **En la boleta:** si un servicio está en la boleta (ej. S1) y agregas un ítem que ese servicio incluye, la línea sale **"Incluido en el servicio S1"**, sin precio. Los ocultos (jeringas, guantes) no salen en el resumen ni en el PDF, pero sí en el historial, el Excel y el stock. En cada línea: *Ocultar / Mostrar* y *Cobrar aparte*. Si quitas el servicio, el ítem vuelve a cobrarse.
+- **Servicios → Configurar → editar servicio → "Medicamentos e insumos incluidos":** agregar o quitar ítems y elegir 👁 / 🙈. Si después importas un CSV de vet_app con estas columnas, manda lo del CSV.
+
 ## Respaldo de datos
 
 Catálogo → Almacenamiento → **Respaldar datos** genera `dosis_piavet_respaldo_AAAA-MM-DD_HHMM.json` con todo (catálogo, historial, boleta, ajustes y logo). **Restaurar respaldo** lo carga en otro teléfono o en el APK, reemplazando los datos actuales.
