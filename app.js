@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
@@ -474,6 +474,7 @@ function buildServices(text) {
     const tipoRaw = norm(col(r, 'tipo_cobro')).replace(/\s+/g, '_');
     if (RULE_TIPOS.includes(tipoRaw)) {        // fila de descuento o recargo (no es un servicio)
       ruleRows.push({ codigo, tipo: tipoRaw, nombre: col(r, 'nombre') || codigo, detalle: col(r, 'descripcion_incluye'),
+        orden: parseNum(col(r, 'orden')),
         condicion: col(r, 'condicion'), valor: col(r, 'valor'), precio: col(r, 'precio_con_iva'), activo: parseBool(col(r, 'activo'), true) });
       return;
     }
@@ -734,48 +735,49 @@ function applyRuleRows(base, rows) {
   const by = (t) => rows.filter((r) => r.tipo === t);
   const act = (t) => by(t).filter((r) => r.activo);
   const num = (v) => { const n = parseNum(String(v == null ? '' : v).replace(/[%$]/g, '')); return n == null ? 0 : n; };
+  const txt = (r) => ({ codigo: r.codigo, nombre: r.nombre, detalle: r.detalle || '', orden: r.orden });   // se exportan tal cual
   if (by('regla_combo').length) {
-    R.combo.tramos = act('regla_combo').map((r) => ({ codigo: r.codigo, nombre: r.nombre, min: Math.round(num(r.condicion)), pct: num(r.valor) }))
+    R.combo.tramos = act('regla_combo').map((r) => ({ ...txt(r), min: Math.round(num(r.condicion)), pct: num(r.valor) }))
       .filter((t) => t.min > 0).sort((a, b) => a.min - b.min);
     R.combo.activo = R.combo.tramos.length > 0;
   }
   if (by('regla_mascota').length) {
-    R.mascota.pares = act('regla_mascota').map((r) => ({ codigo: r.codigo, base: String(r.condicion).toUpperCase(), adicional: String(r.valor).toUpperCase() }));
+    R.mascota.pares = act('regla_mascota').map((r) => ({ ...txt(r), base: String(r.condicion).toUpperCase(), adicional: String(r.valor).toUpperCase() }));
     R.mascota.activo = R.mascota.pares.length > 0;
   }
   if (by('regla_pack').length) {
-    R.packs.lista = act('regla_pack').map((r) => ({ codigo: r.codigo, nombre: r.nombre, componentes: codeList(r.condicion).join(', '), pack: String(r.valor).toUpperCase() }));
+    R.packs.lista = act('regla_pack').map((r) => ({ ...txt(r), componentes: codeList(r.condicion).join(', '), pack: String(r.valor).toUpperCase() }));
     R.packs.activo = R.packs.lista.length > 0;
   }
   if (by('regla_abono').length) {
     const r = act('regla_abono')[0];
-    R.abono = r ? { activo: true, codigo: String(r.condicion || 'R1').toUpperCase(), horas: num(r.valor) || 48, codigoRegla: r.codigo, nombre: r.nombre } : { ...R.abono, activo: false };
+    R.abono = r ? { activo: true, codigo: String(r.condicion || 'R1').toUpperCase(), horas: num(r.valor) || 48, codigoRegla: r.codigo, nombre: r.nombre, detalle: r.detalle || '', orden: r.orden } : { ...R.abono, activo: false };
   }
   if (by('regla_predefinido').length) {
     R.predefinidos = act('regla_predefinido').map((r) => {
       const v = String(r.valor || '');
       const isMonto = v.includes('$') || (!v.includes('%') && num(v) >= 100);
-      return { codigo: r.codigo, nombre: r.nombre, tipo: isMonto ? 'monto' : 'pct', valor: num(v), alcance: ['combo', 'servicios', 'total'].includes(norm(r.condicion)) ? norm(r.condicion) : 'total' };
+      return { ...txt(r), tipo: isMonto ? 'monto' : 'pct', valor: num(v), alcance: ['combo', 'servicios', 'total'].includes(norm(r.condicion)) ? norm(r.condicion) : 'total' };
     });
   }
   if (by('recargo_horario').length) {
     const hs = by('recargo_horario').map((r) => {
       const id = ['normal', 'extendido', 'urgencia'].includes(norm(r.condicion)) ? norm(r.condicion) : String(r.codigo).toLowerCase();
-      return { id, codigo: r.codigo, nombre: r.nombre, detalle: r.detalle, pct: r.activo ? num(r.valor) : 0 };
+      return { id, ...txt(r), pct: r.activo ? num(r.valor) : 0 };
     });
     if (!hs.some((h) => h.id === 'normal')) hs.unshift({ id: 'normal', nombre: 'Horario normal', detalle: '', pct: 0 });
     R.horarios = hs;
   }
   if (by('recargo_zona').length) {
-    R.zonas = act('recargo_zona').map((r) => ({ id: r.codigo, codigo: r.codigo, nombre: r.nombre, detalle: r.detalle, monto: num(r.valor) || num(r.precio) }));
+    R.zonas = act('recargo_zona').map((r) => ({ id: r.codigo, ...txt(r), monto: num(r.valor) || num(r.precio) }));
   }
   if (by('regla_minimo').length) {
     const r = by('regla_minimo')[0];
-    R.minimo = { activo: !!r.activo, monto: num(r.valor) || num(r.precio) || R.minimo.monto, codigo: r.codigo, nombre: r.nombre };
+    R.minimo = { ...txt(r), activo: !!r.activo, monto: num(r.valor) || num(r.precio) || R.minimo.monto };
   }
   if (by('regla_lab').length) {
     const r = by('regla_lab')[0];
-    R.lab = { margen: r.activo ? num(r.valor) : 0, codigo: r.codigo, nombre: r.nombre };
+    R.lab = { ...txt(r), margen: r.activo ? num(r.valor) : 0 };
   }
   return R;
 }
@@ -785,25 +787,26 @@ function rulesToRows(R) {
   R = mergeRules(R);
   const rows = [];
   let orden = 9000;
-  const push = (o) => { orden += 10; rows.push({ orden, activo: true, detalle: '', precio: '', ...o }); };
+  // Si la regla vino en servicios.csv se exporta con su orden, nombre y explicación; si no, con los textos por defecto
+  const push = (o) => { orden = o.orden != null ? o.orden : orden + 10; rows.push({ activo: true, detalle: '', precio: '', ...o, orden }); };
   (R.combo.tramos || []).forEach((t, i, a) => push({ codigo: t.codigo || `DC${t.min}`, categoria: 'Descuento', tipo: 'regla_combo',
-    nombre: t.nombre || `${t.min}${i === a.length - 1 ? ' o más' : ''} servicios adicionales`, detalle: 'Se cuenta cada servicio por mascota.', condicion: t.min, valor: t.pct, activo: R.combo.activo }));
+    nombre: t.nombre || `${t.min}${i === a.length - 1 ? ' o más' : ''} servicios adicionales`, detalle: t.detalle || 'Se cuenta cada servicio por mascota.', orden: t.orden, condicion: t.min, valor: t.pct, activo: R.combo.activo }));
   (R.mascota.pares || []).forEach((p) => push({ codigo: p.codigo || `MASC-${p.base}`, categoria: 'Descuento', tipo: 'regla_mascota',
-    nombre: 'Más de una mascota', detalle: `Si se repite ${p.base}, la 2ª mascota se cobra como ${p.adicional}.`, condicion: p.base, valor: p.adicional, activo: R.mascota.activo }));
+    nombre: p.nombre || 'Más de una mascota', detalle: p.detalle || `Si se repite ${p.base}, la 2ª mascota se cobra como ${p.adicional}.`, orden: p.orden, condicion: p.base, valor: p.adicional, activo: R.mascota.activo }));
   (R.packs.lista || []).forEach((p) => push({ codigo: p.codigo || `PACK-${p.pack}`, categoria: 'Descuento', tipo: 'regla_pack',
-    nombre: p.nombre || 'Pack', detalle: `${codeList(p.componentes).join(' + ')} juntos.`, condicion: codeList(p.componentes).join('+'), valor: p.pack, activo: R.packs.activo }));
+    nombre: p.nombre || 'Pack', detalle: p.detalle || `${codeList(p.componentes).join(' + ')} juntos.`, orden: p.orden, condicion: codeList(p.componentes).join('+'), valor: p.pack, activo: R.packs.activo }));
   push({ codigo: R.abono.codigoRegla || `ABONO-${R.abono.codigo}`, categoria: 'Descuento', tipo: 'regla_abono', nombre: R.abono.nombre || 'Teleconsulta abonable',
-    detalle: `Si agenda visita dentro de ${R.abono.horas} h tras la teleconsulta.`, condicion: R.abono.codigo, valor: R.abono.horas, activo: R.abono.activo });
+    detalle: R.abono.detalle || `Si agenda visita dentro de ${R.abono.horas} h tras la teleconsulta.`, orden: R.abono.orden, condicion: R.abono.codigo, valor: R.abono.horas, activo: R.abono.activo });
   (R.predefinidos || []).forEach((p, i) => push({ codigo: p.codigo || `PRED${i + 1}`, categoria: 'Descuento', tipo: 'regla_predefinido',
-    nombre: p.nombre, detalle: '', condicion: p.alcance || 'total', valor: p.tipo === 'monto' ? `$${p.valor}` : `${p.valor}%` }));
+    nombre: p.nombre, detalle: p.detalle || '', orden: p.orden, condicion: p.alcance || 'total', valor: p.tipo === 'monto' ? `$${p.valor}` : `${p.valor}%` }));
   (R.horarios || []).forEach((h) => push({ codigo: h.codigo || ({ normal: 'REC-NORM', extendido: 'REC-EXT', urgencia: 'REC-URG' }[h.id] || String(h.id).toUpperCase()),
-    categoria: 'Recargo', tipo: 'recargo_horario', nombre: h.nombre, detalle: h.detalle || '', condicion: h.id, valor: h.pct }));
+    categoria: 'Recargo', tipo: 'recargo_horario', nombre: h.nombre, detalle: h.detalle || '', orden: h.orden, condicion: h.id, valor: h.pct }));
   (R.zonas || []).forEach((z) => push({ codigo: z.codigo || String(z.id).toUpperCase(), categoria: 'Recargo', tipo: 'recargo_zona',
-    nombre: z.nombre, detalle: z.detalle || '', condicion: '', valor: z.monto }));
+    nombre: z.nombre, detalle: z.detalle || '', orden: z.orden, condicion: '', valor: z.monto }));
   push({ codigo: R.minimo.codigo || 'MIN', categoria: 'Recargo', tipo: 'regla_minimo', nombre: R.minimo.nombre || 'Cargo mínimo por medicamento aplicado',
-    detalle: 'Si un medicamento aplicado cuesta menos, se cobra este mínimo.', condicion: '', valor: R.minimo.monto, activo: R.minimo.activo });
+    detalle: R.minimo.detalle || 'Si un medicamento aplicado cuesta menos, se cobra este mínimo.', orden: R.minimo.orden, condicion: '', valor: R.minimo.monto, activo: R.minimo.activo });
   push({ codigo: R.lab.codigo || 'LAB', categoria: 'Recargo', tipo: 'regla_lab', nombre: R.lab.nombre || 'Margen exámenes de laboratorio',
-    detalle: 'Costo del laboratorio + este % de margen.', condicion: '', valor: R.lab.margen });
+    detalle: R.lab.detalle || 'Costo del laboratorio + este % de margen.', orden: R.lab.orden, condicion: '', valor: R.lab.margen });
   return rows;
 }
 
@@ -1429,9 +1432,6 @@ if (typeof document !== 'undefined') {
     if (b === state.boleta) applyInclusion(b.lines, state.byId);   // ítems incluidos según los servicios de la boleta
     return computeTotals(b.lines, state.rules, boletaAj(b), b.descuento);
   }
-  function boletaSubtotal(b = state.boleta) { return boletaCalc(b).gross; }
-  function boletaDiscount(b = state.boleta) { return boletaCalc(b).manual.monto; }
-  function boletaTotal(b = state.boleta) { return boletaCalc(b).total; }
 
   /** Monto de una línea de un registro guardado (o de la boleta en curso). */
   function recLineAmount(l) { return l.sub != null ? l.sub : lineGross(l, state.rules); }
