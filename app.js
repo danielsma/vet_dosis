@@ -10,7 +10,7 @@
    ===================================================================== */
 'use strict';
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.8.2';
 const IS_NATIVE = typeof VetDocs !== 'undefined' && VetDocs.isNative();
 
 /* =====================================================================
@@ -107,12 +107,29 @@ const CSV_OPTIONAL = ['incluido_en', 'mostrar_tutor'];
 const ADMIN_UNITS = ['ml', 'gotas', 'mg', 'tableta'];
 const COBROS = ['por_ml', 'por_frasco', 'por_unidad'];
 
-/** Decodifica bytes: UTF-8 (con/sin BOM); si no es UTF-8 válido, Windows-1252 (Excel antiguo). */
+/**
+ * Decodifica bytes. Si el archivo empieza con la marca UTF-8 (BOM, como lo exporta vet_app) se lee siempre como UTF-8:
+ * un carácter dañado queda como «�» y se avisa, en vez de leer todo el archivo con otra codificación (eso convertía
+ * la marca en «ï»¿» y la columna «id» dejaba de reconocerse). Sin marca: UTF-8 y, si no es válido, Windows-1252 (Excel antiguo).
+ */
 function decodeBytes(buffer) {
+  const b = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : (buffer.buffer || buffer));
+  const conBom = b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF;
   let text;
-  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer); }
-  catch (e) { text = new TextDecoder('windows-1252').decode(buffer); }
-  return text.replace(/^﻿/, '');
+  if (conBom) text = new TextDecoder('utf-8').decode(b);
+  else {
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(b); }
+    catch (e) { text = new TextDecoder('windows-1252').decode(b); }
+  }
+  return text.replace(/^(\ufeff|ï»¿)+/, '');
+}
+
+/** Aviso si el archivo trae caracteres que no se pudieron leer (se ven como «�»): indica en qué filas. */
+function damagedCharsWarning(text) {
+  if (!String(text).includes('\ufffd')) return null;
+  const filas = String(text).split(/\r?\n/).map((l, i) => (l.includes('\ufffd') ? i + 1 : 0)).filter(Boolean);
+  return `El archivo tiene caracteres dañados (se ven como «�») en la(s) fila(s) ${filas.slice(0, 8).join(', ')}${filas.length > 8 ? '…' : ''}. `
+    + 'Probablemente lo abrió y guardó otra aplicación: vuelve a descargarlo desde vet_app y súbelo sin abrirlo.';
 }
 
 /** Parser CSV con soporte de comillas ("a;b", "dijo ""hola""") y saltos CRLF/LF. */
@@ -149,7 +166,7 @@ function normUnit(u) {
  * Devuelve { items, warnings, counts }. Lanza Error si el archivo no es válido.
  */
 function buildCatalog(text) {
-  text = String(text || '').replace(/^﻿/, '');
+  text = String(text || '').replace(/^(\ufeff|ï»¿)+/, '');
   const firstLine = text.split(/\r?\n/, 1)[0] || '';
   const delim = firstLine.includes(';') ? ';' : (firstLine.includes('\t') ? '\t' : ',');
   const rows = parseCSV(text, delim);
@@ -165,6 +182,8 @@ function buildCatalog(text) {
   }
 
   const warnings = [];
+  const danado = damagedCharsWarning(text);
+  if (danado) warnings.push(danado);
   const byId = new Map();
 
   for (let r = 1; r < rows.length; r++) {
@@ -454,7 +473,7 @@ function parseBool(v, def = false) {
 
 /** Convierte servicios.csv en una lista ordenada. Lanza Error si no es válido. */
 function buildServices(text) {
-  text = String(text || '').replace(/^\uFEFF/, '');
+  text = String(text || '').replace(/^(\uFEFF|ï»¿)+/, '');
   const firstLine = text.split(/\r?\n/, 1)[0] || '';
   const delim = firstLine.includes(';') ? ';' : (firstLine.includes('\t') ? '\t' : ',');
   const rows = parseCSV(text, delim);
@@ -464,6 +483,8 @@ function buildServices(text) {
   if (missing.length) throw new Error(`Faltan columnas en servicios.csv: ${missing.join(', ')}`);
   const col = (r, c) => { const i = header.indexOf(c); return i < 0 ? '' : String(r[i] == null ? '' : r[i]).trim(); };
   const items = [], warnings = [], seen = new Set(), ruleRows = [];
+  const danado = damagedCharsWarning(text);
+  if (danado) warnings.push(danado);
   rows.slice(1).forEach((r, k) => {
     const fila = k + 2;
     const codigo = col(r, 'codigo').toUpperCase();
@@ -893,7 +914,7 @@ function nameHints(item, especie, peso) {
 /* Exportación para pruebas en Node (no afecta al navegador). */
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    round, snap, clp, parseNum, parsePrice, parseCSV, decodeBytes, buildCatalog, getRange, stepFor,
+    round, snap, clp, parseNum, parsePrice, parseCSV, decodeBytes, damagedCharsWarning, buildCatalog, getRange, stepFor,
     roundAdmin, stepAdmin, computeExact, appliedFromRounded, computeBilling, cobroText, lineSubtotal,
     fmtFixed, fmtSmart, priceLabel, nameHints, discountAmount, buildServices, servicePriceLabel,
     sedationCodeForWeight, isBasicSupply, isFreeSupply, showsToTutor, includingService, inclusionFor, applyInclusion, servicesToCSV, applyRuleRows, rulesToRows, DEFAULT_RULES, mergeRules, computeTotals, detectHorario, comboTier, lineGross, discountLabel, lineStockUse, fmtBytes

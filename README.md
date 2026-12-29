@@ -121,6 +121,10 @@ La pestaña **Servicios** tiene tres secciones: **Servicios** (subir/editar serv
 - **En la boleta:** si un servicio está en la boleta (ej. S1) y agregas un ítem que ese servicio incluye, la línea sale **"Incluido en el servicio S1"**, sin precio. Los ocultos (jeringas, guantes) no salen en el resumen ni en el PDF, pero sí en el historial, el Excel y el stock. En cada línea: *Ocultar / Mostrar* y *Cobrar aparte*. Si quitas el servicio, el ítem vuelve a cobrarse.
 - **Servicios → Configurar → editar servicio → "Medicamentos e insumos incluidos":** agregar o quitar ítems y elegir 👁 / 🙈. Si después importas un CSV de vet_app con estas columnas, manda lo del CSV.
 
+## Lectura de archivos (v1.8.2)
+
+Los CSV que empiezan con la marca UTF-8 (BOM, como los exporta vet_app) se leen siempre como UTF-8. Si el archivo trae algún carácter dañado (por ejemplo, porque otra app lo abrió y lo guardó), se importa igual y avisa en qué filas aparece «�». Antes, un solo carácter dañado hacía leer todo el archivo con otra codificación y fallaba con "Faltan columnas en el CSV: id".
+
 ## Respaldo de datos
 
 Catálogo → Almacenamiento → **Respaldar datos** genera `dosis_piavet_respaldo_AAAA-MM-DD_HHMM.json` con todo (catálogo, historial, boleta, ajustes y logo). **Restaurar respaldo** lo carga en otro teléfono o en el APK, reemplazando los datos actuales.
